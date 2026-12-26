@@ -19,18 +19,12 @@ actor AuthenticationService {
     private var cachedSession: Session?
     private var inFlight: Task<Session, Error>?
 
-    func authenticate(licenseKey: String, force: Bool = false) async throws -> Session {
-        let normalized = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !normalized.isEmpty else {
-            throw ClientAPIError.licenseInvalid("Hãy nhập Key kích hoạt.")
-        }
+    func authenticateWithSDK(force: Bool = false) async throws -> Session {
         guard await NetworkInterceptionGuard.shared.evaluate() else {
             throw ClientAPIError.networkInterceptionDetected
         }
-
-        let fingerprint = Self.sha256(normalized)
-        if !force, let session = reusableSession(fingerprint: fingerprint) {
-            return session
+        if !force, let cachedSession, cachedSession.isReusable {
+            return cachedSession
         }
         if let inFlight {
             return try await inFlight.value
@@ -42,7 +36,7 @@ actor AuthenticationService {
                 throw ClientAPIError.invalidConfiguration
             }
 
-            let result = try await Self.authenticateViaAuthTool(key: normalized, token: token)
+            let result = try await Self.presentPaidViaAuthTool(token: token)
             guard result.isActivated else {
                 throw ClientAPIError.licenseInvalid("Key không hợp lệ hoặc chưa được kích hoạt.")
             }
@@ -71,12 +65,13 @@ actor AuthenticationService {
             )
             let response = ClientAuthenticationResponse(
                 success: true,
-                session: Self.nonce(),
+                session: result.key.isEmpty ? Self.nonce() : result.key,
                 sessionExpiresAt: sessionExpiresAt,
                 device: .init(authorized: true, id: result.udid),
                 license: summary,
                 features: .init(repository: true, patches: true)
             )
+            let fingerprint = Self.sha256(result.key.isEmpty ? result.udid : result.key)
             return Session(
                 token: response.session,
                 expiresAt: sessionExpiresAt,
@@ -98,14 +93,6 @@ actor AuthenticationService {
         }
     }
 
-    func currentSession(licenseKey: String) -> Session? {
-        reusableSession(
-            fingerprint: Self.sha256(
-                licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            )
-        )
-    }
-
     func clearSession() {
         inFlight?.cancel()
         inFlight = nil
@@ -123,9 +110,9 @@ actor AuthenticationService {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func authenticateViaAuthTool(key: String, token: String) async throws -> AuthToolResult {
+    private static func presentPaidViaAuthTool(token: String) async throws -> AuthToolResult {
         try await withCheckedThrowingContinuation { continuation in
-            AuthToolBridge.authenticate(withKey: key, token: token, language: "vi") { result, error in
+            AuthToolBridge.presentPaidFlow(withToken: token, language: "vi") { result, error in
                 if let error {
                     continuation.resume(throwing: ClientAPIError.licenseInvalid(error.localizedDescription))
                 } else if let result {
@@ -191,29 +178,6 @@ actor AuthenticationService {
             return (nil, false, trimmedRaw)
         }
         return (nil, true, "Đã kích hoạt")
-    }
-
-    private func reusableSession(fingerprint: String) -> Session? {
-        if let cachedSession, cachedSession.licenseFingerprint == fingerprint, cachedSession.isReusable {
-            return cachedSession
-        }
-        guard let stored = load(), stored.licenseFingerprint == fingerprint, stored.isReusable else { return nil }
-        cachedSession = stored
-        return stored
-    }
-
-    private func load() -> Session? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(Session.self, from: data)
     }
 
     private func store(_ session: Session) throws {

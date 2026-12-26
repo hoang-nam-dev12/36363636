@@ -32,7 +32,7 @@ jobs:
 
       - name: Build Archive
         run: |
-          mkdir -p build
+          mkdir -p build/DerivedData
           set -o pipefail
           if ! xcodebuild clean archive \
             -project ThreeOneOSFive.xcodeproj \
@@ -40,6 +40,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
             -archivePath build/3105.xcarchive \
             SKIP_INSTALL=NO \
             CODE_SIGN_IDENTITY="" \
@@ -51,6 +52,22 @@ jobs:
             done
             exit 1
           fi
+
+      - name: Collect Debug Symbols & Linker Map
+        run: |
+          mkdir -p build/DebugSymbols
+          if [ -d "build/3105.xcarchive/dSYMs" ]; then
+            cp -R "build/3105.xcarchive/dSYMs" build/DebugSymbols/
+          fi
+          find build/DerivedData -name "*LinkMap*.txt" -exec cp {} build/DebugSymbols/ \; || true
+          ls -la build/DebugSymbols
+
+      - name: Upload Debug Symbols Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zypher-Cheat-Loader-DebugSymbols
+          path: build/DebugSymbols
+          retention-days: 30
 
       - name: Package IPA
         run: |

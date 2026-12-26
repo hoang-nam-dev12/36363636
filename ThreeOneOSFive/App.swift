@@ -151,6 +151,7 @@ struct ThreeOneOSFiveApp: App {
                             checkForUpdate()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                                 FloatingWindowManager.shared.show()
+                                KeyAuthManager.shared.startSDKAuthIfNeeded()
                             }
                         }
                     )
@@ -198,9 +199,10 @@ struct ThreeOneOSFiveApp: App {
                     appState.detectSupport()
                     checkForUpdate()
 
-                    // Khởi động Floating Mod Menu sau khi màn hình blocking đã biến mất.
+                    // Khởi động Floating Mod Menu và màn hình xác thực SDK sau khi màn hình blocking đã biến mất.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         FloatingWindowManager.shared.show()
+                        KeyAuthManager.shared.startSDKAuthIfNeeded()
                     }
                 }
             }
@@ -214,6 +216,12 @@ struct ThreeOneOSFiveApp: App {
                 appState.detectSupport()
             }
             .onOpenURL { url in
+                if AuthToolBridge.handleOpenURL(url) {
+                    if startupReady {
+                        KeyAuthManager.shared.startSDKAuthIfNeeded()
+                    }
+                    return
+                }
                 patchDraftCoordinator.presentImport(url)
             }
         }

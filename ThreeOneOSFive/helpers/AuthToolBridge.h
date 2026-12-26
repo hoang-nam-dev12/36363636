@@ -13,10 +13,10 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface AuthToolBridge : NSObject
-+ (void)authenticateWithKey:(NSString *)licenseKey
-                      token:(NSString *)token
-                   language:(NSString *)language
-                 completion:(void (^)(AuthToolResult * _Nullable result, NSError * _Nullable error))completion;
++ (void)presentPaidFlowWithToken:(NSString *)token
+                        language:(NSString *)language
+                      completion:(void (^)(AuthToolResult * _Nullable result, NSError * _Nullable error))completion;
++ (BOOL)handleOpenURL:(NSURL *)url;
 @end
 
 NS_ASSUME_NONNULL_END

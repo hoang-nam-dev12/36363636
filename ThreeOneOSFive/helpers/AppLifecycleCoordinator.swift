@@ -25,27 +25,12 @@ final class AppLifecycleCoordinator: ObservableObject {
             guard let self else { return }
             self.state = .checkingDevice
             await CompatibilityManager.shared.probe()
-            let key = UserDefaults.standard.string(forKey: "saved_key")?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !key.isEmpty else {
-                self.state = .ready
-                self.activeTask = nil
-                return
-            }
-            self.state = .authenticating
-            do {
-                _ = try await AuthenticationService.shared.authenticate(licenseKey: key)
-                self.state = .authenticated
-            } catch {
-                self.state = .error(error.localizedDescription)
-            }
+            self.state = .ready
             self.activeTask = nil
         }
     }
 
     func enteredBackground() {
-        // Keep a still-valid session. Cancellation prevents a foreground request
-        // from racing a transition that is no longer visible.
         activeTask?.cancel()
         activeTask = nil
     }

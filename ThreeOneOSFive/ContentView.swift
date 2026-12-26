@@ -22,7 +22,7 @@ class KeyAuthManager: ObservableObject {
 
     // ── Runtime state ──
     @Published var isAuthorized:      Bool  = false
-    @Published var isAuthenticating:  Bool  = true
+    @Published var isAuthenticating:  Bool  = false
     @Published var errorMessage:      String? = nil
     @Published var isPatchVisible:    Bool  = true
     @Published var isActivationTransitioning: Bool = false
@@ -39,7 +39,12 @@ class KeyAuthManager: ObservableObject {
         return out.string(from: date)
     }
 
-    func verifyKey(inputKey: String? = nil) {
+    func startSDKAuthIfNeeded() {
+        guard !isAuthorized, !isAuthenticating else { return }
+        verifyKey(force: false)
+    }
+
+    func verifyKey(force: Bool = false) {
         guard NetworkInterceptionGuard.shared.evaluate() else {
             verificationTask?.cancel()
             verificationTask = nil
@@ -48,6 +53,7 @@ class KeyAuthManager: ObservableObject {
             errorMessage = ClientAPIError.networkInterceptionDetected.localizedDescription
             return
         }
+        if !force && isAuthenticating { return }
         verificationGeneration &+= 1
         let generation = verificationGeneration
 
@@ -57,17 +63,9 @@ class KeyAuthManager: ObservableObject {
         isAuthenticating = true
         errorMessage     = nil
 
-        let candidate = (inputKey ?? savedKey)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .uppercased()
-        guard !candidate.isEmpty else {
-            isAuthenticating = false
-            isAuthorized = false
-            return
-        }
         verificationTask = Task { [weak self] in
             do {
-                let session = try await AuthenticationService.shared.authenticate(licenseKey: candidate)
+                let session = try await AuthenticationService.shared.authenticateWithSDK(force: force)
                 guard !Task.isCancelled,
                       let self,
                       self.verificationGeneration == generation else { return }
@@ -75,7 +73,7 @@ class KeyAuthManager: ObservableObject {
                 self.isAuthenticating = false
                 let license = session.response.license
                 let expiryDate = license.expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-                self.savedKey = candidate
+                self.savedKey = session.token
                 self.keyName = license.appName.isEmpty ? "Zypher Cheat • Loader" : license.appName
                 self.keyNote = license.note ?? ""
                 self.keyLifetime = license.lifetime
@@ -158,476 +156,54 @@ private final class _RedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-// MARK: - 2. Key Activation view
-/// Premium activation surface shared by first-launch and re-authentication flows.
-/// The wallpaper remains visible outside the protected card, while the card and
-/// input control use layered materials/tints so app content cannot bleed through.
-// MARK: - KeyActivationView
-/// Login screen that mirrors checkkey.html:
-///   accent purple #7f5af0 / green #2cb67d / red #ff4d6d
-///   card = glassmorphism dark, slideUp animation
-///   result card = green (valid) / red (invalid) with rows
-struct KeyActivationView: View {
+// MARK: - 2. SDK Auth Gate view (the key entry UI & mobileconfig guide are managed solely by the SDK)
+struct SDKAuthGateView: View {
     @ObservedObject var authManager: KeyAuthManager
-    @State private var inputKey:       String = ""
-@State private var keyVisible:    Bool   = false
-    @State private var appeared:       Bool   = false
-    @State private var cardSlid:       Bool   = false
-    @State private var showDevMenu:    Bool   = false
-    @State private var btnPressed:     Bool   = false
-    @FocusState private var focused:   Bool
     @ObservedObject private var appearance = AppearanceSettings.shared
-
-    private var isFuturisticTheme: Bool {
-        appearance.appThemeMode == .futuristic
-    }
-
-    private var primaryTextColor: Color {
-        isFuturisticTheme ? .white : Color.black.opacity(0.88)
-    }
-
-    private var secondaryTextColor: Color {
-        isFuturisticTheme ? cMuted : Color.black.opacity(0.56)
-    }
-
-    private var loginBackgroundColor: Color {
-        appearance.resolvedKeyLoginBackgroundColor
-    }
-
-    private var loginBorderColor: Color {
-        appearance.resolvedKeyLoginBorderColor
-    }
-
-    private var loginCornerRadius: CGFloat {
-        CGFloat(min(max(appearance.keyLoginCornerRadius, 12), 36))
-    }
-
-    // HTML palette
-    private let cAccent  = Color(red: 0.498, green: 0.353, blue: 0.941)  // #7f5af0
-    private let cGreen   = Color(red: 0.173, green: 0.714, blue: 0.490)  // #2cb67d
-    private let cRed     = Color(red: 1.000, green: 0.302, blue: 0.427)  // #ff4d6d
-    private let cWarn    = Color(red: 1.000, green: 0.718, blue: 0.012)  // #ffb703
-    private let cBG1     = Color(red: 0.051, green: 0.043, blue: 0.129)  // #0d0b21
-    private let cBG2     = Color(red: 0.165, green: 0.137, blue: 0.349)  // #2a2359
-    private let cMuted   = Color(red: 0.663, green: 0.639, blue: 0.769)  // #a9a3c4
-    private let cCard    = Color(red: 0.086, green: 0.063, blue: 0.161)  // #161029
 
     var body: some View {
         ZStack {
-            // ── Background: animated gradient matching HTML ──
-            ZStack {
-                LinearGradient(
-                    colors: isFuturisticTheme
-                        ? [loginBackgroundColor, Color(red: 0.015, green: 0.02, blue: 0.04)]
-                        : [loginBackgroundColor, Color.white.opacity(0.96)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-                // Radial accents
-                RadialGradient(colors: [cAccent.opacity(isFuturisticTheme ? 0.13 : 0.05), .clear],
-                               center: .init(x: 0.1, y: -0.05),
-                               startRadius: 0, endRadius: 650)
-                RadialGradient(colors: [cGreen.opacity(isFuturisticTheme ? 0.10 : 0.035), .clear],
-                               center: .init(x: 1.1, y: 0.1),
-                               startRadius: 0, endRadius: 520)
-                // Background wallpaper if set
-                GlobalBackground().opacity(isFuturisticTheme ? 0.16 : 0.05)
-            }
-            .ignoresSafeArea()
+            GlobalBackground().ignoresSafeArea()
+            Color.black.opacity(0.62).ignoresSafeArea()
 
-            // ── Content: mathematically centered in the available screen ──
-            GeometryReader { geometry in
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        loginCard
-                            .frame(maxWidth: 460)
-                            .frame(maxWidth: .infinity)
-                            .offset(y: cardSlid ? 0 : 24)
-                            .opacity(cardSlid ? 1 : 0)
+            VStack(spacing: 18) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+
+                Text("Zypher Cheat • Loader")
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                if let err = authManager.errorMessage, !err.isEmpty {
+                    Text(err)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.54))
+                        .multilineTextAlignment(.center)
+
+                    Button {
+                        authManager.verifyKey(force: true)
+                    } label: {
+                        Label("Mở lại xác thực Key", systemImage: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .frame(maxWidth: .infinity, minHeight: 46)
                     }
-                    .frame(minHeight: max(geometry.size.height, 1),
-                           alignment: .center)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 20)
-                }
-                .scrollIndicators(.hidden)
-            }
-        }
-
-        .animation(.easeOut(duration: 0.20), value: authManager.isAuthenticating)
-        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: authManager.errorMessage)
-        .onAppear {
-            inputKey = authManager.savedKey
-            withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.55)) { cardSlid = true }
-            withAnimation(.spring(response: 0.60, dampingFraction: 0.82).delay(0.15)) { appeared = true }
-        }
-    }
-
-    // ── Main glass card ──
-    private var loginCard: some View {
-        VStack(spacing: 0) {
-            // ─ Logo row (mirrors .logo) ─
-            HStack(spacing: 12) {
-                // Badge with key icon + warn glow
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(
-                            RadialGradient(colors: [Color.white.opacity(0.08), .clear],
-                                           center: .init(x: 0.3, y: 0.2),
-                                           startRadius: 0, endRadius: 46)
-                        )
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(red: 0.11, green: 0.08, blue: 0.20),
-                                                      Color(red: 0.04, green: 0.03, blue: 0.08)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(cAccent)
-                }
-                .frame(width: 46, height: 46)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(Color.clear, lineWidth: 0)
-                )
-                .shadow(color: cAccent.opacity(0.40), radius: 10)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Kiểm tra License Key")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundColor(primaryTextColor)
-                    Text("Zypher Cheat • Loader")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(secondaryTextColor)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 30)
-            .padding(.top, 34)
-            .padding(.bottom, 24)
-
-            Divider()
-                .background((isFuturisticTheme ? Color.white : Color.black).opacity(0.10))
-                .padding(.horizontal, 30)
-
-            // ─ Input + button ─
-            VStack(spacing: 14) {
-
-                // Label
-                HStack {
-                    Text("Nhập Key")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(secondaryTextColor)
-                    Spacer()
-                }
-
-                // Input field
-                keyField
-
-                // Action button
-                activateButton
-
-                // ─ Result card (mirrors res-card) ─
-                if authManager.isAuthenticating {
-                    loadingRow
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if let err = authManager.errorMessage {
-                    errorCard(err)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if authManager.isAuthorized {
-                    successCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                }
-
-            }
-            .padding(.horizontal, 30)
-            .padding(.vertical, 24)
-
-            // ─ NDM PROXY Icon ─
-            DeveloperInfoCard()
-            .padding(.horizontal, 30)
-            .padding(.bottom, 30)
-            .opacity(appeared ? 1 : 0)
-            .offset(y: appeared ? 0 : 12)
-            .animation(.spring(response: 0.55, dampingFraction: 0.88).delay(0.12), value: appeared)
-        }
-        .background {
-            // Glassmorphism card bg
-            RoundedRectangle(cornerRadius: loginCornerRadius, style: .continuous)
-                .fill(loginBackgroundColor.opacity(appearance.keyLoginBackgroundOpacity))
-                .overlay(
-                    RoundedRectangle(cornerRadius: loginCornerRadius, style: .continuous)
-                        .fill(.ultraThinMaterial.opacity(isFuturisticTheme ? 0.28 : 0.18))
-                )
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: loginCornerRadius, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-                .shadow(
-                    color: appearance.keyLoginBorderStyle == .transparent
-                        ? .clear
-                        : loginBorderColor.opacity(isFuturisticTheme ? 0.32 : 0.10),
-                    radius: isFuturisticTheme ? 14 : 7
-                )
-        }
-        .shadow(color: .black.opacity(isFuturisticTheme ? 0.67 : 0.18), radius: isFuturisticTheme ? 40 : 24, y: isFuturisticTheme ? 20 : 10)
-    }
-
-    // ── Secure key input field ──
-    private var keyField: some View {
-        HStack(spacing: 8) {
-            Group {
-                if keyVisible {
-                    TextField("XXXX-XXXX-XXXX-XXXX", text: $inputKey)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.accent)
                 } else {
-                    SecureField("XXXX-XXXX-XXXX-XXXX", text: $inputKey)
-                }
-            }
-            .textInputAutocapitalization(.characters)
-            .autocorrectionDisabled()
-            .focused($focused)
-            .foregroundColor(primaryTextColor)
-            .font(.system(size: 15, design: .monospaced))
-            .tint(cAccent)
-            .onChange(of: inputKey) { v in
-                let upper = v.uppercased()
-                if upper != v { inputKey = upper }
-            }
-            .onSubmit { submit() }
-
-            Button {
-                guard !inputKey.isEmpty else { return }
-                UIPasteboard.general.string = inputKey
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } label: {
-                Image(systemName: "doc.on.doc.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(cAccent)
-                    .frame(width: 34, height: 34)
-                    .background(cAccent.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .buttonStyle(.plain).techButtonChrome()
-            .disabled(inputKey.isEmpty)
-            .accessibilityLabel("Sao chép Key")
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    keyVisible.toggle()
-                }
-            } label: {
-                Image(systemName: keyVisible ? "eye.slash.fill" : "eye.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(keyVisible ? cAccent : secondaryTextColor)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        (keyVisible ? cAccent : Color.white).opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-            }
-            .buttonStyle(.plain).techButtonChrome()
-            .accessibilityLabel(keyVisible ? "Ẩn Key" : "Hiện Key")
-
-            Button {
-                guard let p = UIPasteboard.general.string else { return }
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    inputKey = p.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-                Image(systemName: "doc.on.clipboard.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(cAccent)
-                    .frame(width: 34, height: 34)
-                    .background(cAccent.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .buttonStyle(.plain).techButtonChrome()
-            .accessibilityLabel("Dán Key")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(isFuturisticTheme ? Color.black.opacity(0.42) : Color.white.opacity(0.78))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-                .shadow(color: focused ? cAccent.opacity(0.20) : .clear, radius: 5)
-        }
-        .animation(.easeInOut(duration: 0.18), value: focused)
-    }
-
-    // ── Activate button (gradient #7f5af0 → #9b6bff, hover lift) ──
-    private var activateButton: some View {
-        Button { submit() } label: {
-            HStack(spacing: 8) {
-                if authManager.isAuthenticating {
                     ProgressView()
-                        .tint(.white)
-                        .scaleEffect(0.85)
-                        .transition(.opacity)
-                } else {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 15, weight: .bold))
-                }
-                Text(authManager.isAuthenticating ? "Đang xác thực Key..." : "Kích Hoạt Key")
-                    .fontWeight(.bold)
-                    .font(.system(size: 14.5))
-            }
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .padding(.horizontal, 18)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).techButtonChrome()
-        .foregroundColor(primaryTextColor)
-        .background(
-            LinearGradient(colors: [cAccent, Color(red: 0.608, green: 0.420, blue: 1.0)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-        }
-        .shadow(color: cAccent.opacity(0.55), radius: 16, y: 8)
-        .scaleEffect(btnPressed ? 0.97 : 1.0)
-        .brightness(btnPressed ? -0.04 : 0)
-        .animation(.easeOut(duration: 0.12), value: btnPressed)
-        .simultaneousGesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in btnPressed = true }
-            .onEnded   { _ in btnPressed = false }
-        )
-        .disabled(authManager.isAuthenticating)
-        .opacity(authManager.isAuthenticating ? 0.62 : 1)
-    }
-
-    // ── Loading row ──
-    private var loadingRow: some View {
-        HStack(spacing: 10) {
-            ProgressView().tint(cAccent).scaleEffect(0.85)
-            Text("Đang kiểm tra key...")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(secondaryTextColor)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(cAccent.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-        }
-    }
-
-    // ── Error card (res-bad) ──
-    private func errorCard(_ msg: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header row
-            HStack(spacing: 10) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(cRed)
-                Text(msg)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(Color(red: 1.0, green: 0.561, blue: 0.639)) // #ff8fa3
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 14)
-        }
-        .background(cRed.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-        }
-    }
-
-    // ── Success card (res-ok) ──
-    private var successCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(cGreen)
-                Text("Key hợp lệ")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(Color(red: 0.357, green: 0.890, blue: 0.643)) // #5be3a4
-                Spacer()
-                // Logout
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
-                        authManager.logout()
-                        inputKey = ""
-                    }
-                } label: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(cRed)
-                }
-                .buttonStyle(.plain).techButtonChrome()
-                .accessibilityLabel("Đăng xuất key")
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 10)
-
-            Divider().background((isFuturisticTheme ? Color.white : Color.black).opacity(0.08)).padding(.horizontal, 18)
-
-            // Rows (mirrors row() in HTML)
-            VStack(spacing: 0) {
-                resultRow(key: "Ứng dụng",    value: authManager.keyName,
-                          isMono: false)
-                resultRow(key: "Hạn sử dụng", value: authManager.keyExpiry,
-                          isMono: true)
-                if !authManager.keyNote.isEmpty {
-                    resultRow(key: "Ghi chú", value: authManager.keyNote, isMono: false)
+                        .progressViewStyle(.circular)
+                        .tint(AppTheme.accent)
+                    Text("Đang khởi chạy màn hình xác thực & hướng dẫn UDID...")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 14)
-        }
-        .background(cGreen.opacity(0.10))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-        }
-    }
-
-    // ── Table row ──
-    private func resultRow(key: String, value: String, isMono: Bool) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(key)
-                .font(.system(size: 13))
-                .foregroundColor(secondaryTextColor)
-            Spacer()
-            Text(value)
-                .font(isMono
-                      ? .system(size: 13, weight: .semibold, design: .monospaced)
-                      : .system(size: 13, weight: .semibold))
-                .foregroundColor(primaryTextColor)
-                .multilineTextAlignment(.trailing)
-        }
-        .padding(.vertical, 6)
-        .overlay(alignment: .top) {
-            Divider().background((isFuturisticTheme ? Color.white : Color.black).opacity(0.06))
-        }
-    }
-
-    // ── Submit ──
-    private func submit() {
-        focused = false
-        let trimmed = inputKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !authManager.isAuthenticating else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            authManager.verifyKey(inputKey: trimmed.isEmpty ? nil : trimmed)
+            .padding(26)
+            .frame(maxWidth: 380)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(24)
         }
     }
 }
@@ -872,7 +448,7 @@ struct ContentView: View {
                 .allowsHitTesting(false)
 
             if !authManager.isAuthorized {
-                KeyActivationView(authManager: authManager).transition(.opacity).zIndex(999)
+                SDKAuthGateView(authManager: authManager).transition(.opacity).zIndex(999)
             }
 
             if authManager.isActivationTransitioning {
@@ -898,7 +474,6 @@ struct ContentView: View {
             AppTabNavigationStore.save(tabNavigation)
             AutoPatchEngine.shared.configure(store: repositoryPatchStore)
             AutoPatchEngine.shared.trigger()
-            authManager.verifyKey()
         }
         .onChange(of: scenePhase) { phase in
             switch phase {

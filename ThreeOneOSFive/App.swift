@@ -216,7 +216,7 @@ struct ThreeOneOSFiveApp: App {
                 appState.detectSupport()
             }
             .onOpenURL { url in
-                if AuthToolBridge.handleOpenURL(url) {
+                if AuthToolBridge.handleOpen(url) {
                     if startupReady {
                         KeyAuthManager.shared.startSDKAuthIfNeeded()
                     }

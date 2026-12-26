@@ -2162,7 +2162,7 @@ struct SettingsView: View {
 
                         patchFunctionAppearanceRow(
                             icon: "circle.hexagongrid.fill",
-                            title: "HIỂN THỊ / ESP",
+                            title: "ĐỊNH VỊ / ESP",
                             color: Binding(
                                 get: { patchFunctionSettings.color(for: .visual) },
                                 set: { patchFunctionSettings.setColor($0, for: .visual) }

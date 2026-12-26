@@ -106,7 +106,7 @@ struct ThreeOneOSFiveApp: App {
 
     init() {
         setupLogCapture()
-        log("app: Duy Mạnh Store launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
+        log("app: Zypher Cheat • Loader launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
         // Playback starts after AssetPreloadService has resolved the cached
         // audio file. Starting here streamed the same track while startup was
         // downloading it again, increasing launch traffic and occasional lag.
@@ -234,7 +234,7 @@ struct ThreeOneOSFiveApp: App {
 @MainActor
 final class StartupResourceLoader: ObservableObject {
     @Published private(set) var progress: Double = 0
-    @Published private(set) var status: String = "Đang khởi tạo Duy Mạnh Store..."
+    @Published private(set) var status: String = "Đang khởi tạo Zypher Cheat • Loader..."
     @Published private(set) var detail: String = "Kiểm tra cấu hình ứng dụng"
     @Published private(set) var canSkipFailedPatch = false
     private var started = false
@@ -255,7 +255,7 @@ final class StartupResourceLoader: ObservableObject {
         // Patch manifest/download/import is deferred until the Patch tab is opened.
         setProgress(
             0.02,
-            status: "Đang khởi tạo Duy Mạnh Store...",
+            status: "Đang khởi tạo Zypher Cheat • Loader...",
             detail: "Chuẩn bị bộ nhớ tạm và core engine"
         )
 
@@ -275,35 +275,16 @@ final class StartupResourceLoader: ObservableObject {
         }
 
         setProgress(
-            0.20,
-            status: "Đang kiểm tra cấu hình...",
-            detail: "Đọc trạng thái bảo trì từ máy chủ"
-        )
-        _ = await AppRuntimeConfig.shared.refresh()
-
-        if AppRuntimeConfig.shared.maintenanceMode {
-            setProgress(
-                1.0,
-                status: "Đang ở chế độ bảo trì",
-                detail: "Chỉ mở Trang chủ theo cấu hình máy chủ"
-            )
-            return true
-        }
-
-        setProgress(
-            0.78,
+            0.25,
             status: "Đang chuẩn bị khu vực Patch...",
-            detail: "Thư viện Patch sẽ được đọc khi bạn mở khu vực này"
+            detail: "Nạp các gói Patch tích hợp sẵn trong IPA"
         )
+        PatchProjectLibrary.seedBundledPackagesIfNeeded()
 
-        // Không tải manifest và toàn bộ file .3105 trong startup gate. Việc đó
-        // từng làm ứng dụng bị giữ ở màn hình mở đầu khi tunnel chậm hoặc một
-        // patch tạm thời lỗi. AutoPatchEngine đồng bộ nền khi người dùng mở khu
-        // vực Patch, khi app hoạt động lại và định kỳ trong lúc màn hình còn mở.
         setProgress(
             0.88,
             status: "Patch cục bộ đã sẵn sàng",
-            detail: "Patch cloud sẽ đồng bộ nền khi mở khu vực Patch"
+            detail: "Sử dụng toàn bộ Patch tích hợp sẵn trong ứng dụng"
         )
 
         setProgress(
@@ -359,7 +340,7 @@ struct StartupLoadingView: View {
 
     // Per-phase checklist shown in the card (REQ 2)
     private let phases: [(phase: StartupPhase, label: String, icon: String)] = [
-        (.initialize, "Khởi tạo Duy Mạnh Store",  "cpu.fill"),
+        (.initialize, "Khởi tạo Zypher Cheat • Loader",  "cpu.fill"),
         (.assets,     "Tải giao diện & video cần thiết", "photo.stack.fill"),
         (.patches,    "Đồng bộ Patch cần thiết",          "arrow.down.circle.fill"),
         (.finalize,   "Hoàn tất môi trường ứng dụng", "checkmark.shield.fill"),
@@ -374,7 +355,7 @@ struct StartupLoadingView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 20) {
 
-                    // ── Duy Mạnh Store spinner + percent ────────────
+                    // ── Zypher Cheat • Loader spinner + percent ────────────
                     VStack(spacing: 6) {
                         ZStack {
                             Circle()
@@ -397,7 +378,7 @@ struct StartupLoadingView: View {
                                 .fill(AppTheme.accent)
                                 .frame(width: 6, height: 6)
                                 .shadow(color: AppTheme.accent.opacity(0.90), radius: 5)
-                            Text("DUY MẠNH STORE")
+                            Text("Zypher Cheat • Loader")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .tracking(1.5)
                                 .foregroundStyle(AppTheme.accent)
@@ -456,7 +437,7 @@ struct StartupLoadingView: View {
                         }
                         .frame(height: 7)
                         HStack {
-                            Text("DUY MẠNH STORE")
+                            Text("Zypher Cheat • Loader")
                             Spacer()
                             Text("\(percent)%")
                         }
@@ -517,7 +498,7 @@ struct StartupLoadingView: View {
         }
         .allowsHitTesting(loader.canSkipFailedPatch)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Đang tải tài nguyên Duy Mạnh Store")
+        .accessibilityLabel("Đang tải tài nguyên Zypher Cheat • Loader")
         .accessibilityValue("\(percent) phần trăm")
     }
 
@@ -809,102 +790,4 @@ class AppState: ObservableObject {
 }
 
 
-// MARK: - Remote App Runtime Configuration
-struct MaintenanceButton: Codable, Identifiable, Equatable {
-    let id: String
-    let label: String
-    let url: String
-}
-
-@MainActor
-final class AppRuntimeConfig: ObservableObject {
-    static let shared = AppRuntimeConfig()
-
-    @Published private(set) var maintenanceMode = false
-    @Published private(set) var maintenanceNotice = "Hệ thống đang bảo trì, vui lòng quay lại sau."
-    @Published private(set) var maintenanceInterval: TimeInterval = 10
-    @Published private(set) var maintenanceButtons: [MaintenanceButton] = []
-
-    private var refreshTask: URLSessionDataTask?
-
-    private init() {}
-
-    func refresh() async -> Bool {
-        guard NetworkInterceptionGuard.shared.evaluate() else { return false }
-        refreshTask?.cancel()
-        guard let url = URL(string: Self.endpoint) else { return false }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 15
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                return false
-            }
-
-            let decoder = JSONDecoder()
-            let value: RuntimeValue
-            if let v1 = try? decoder.decode(V1RuntimeEnvelope.self, from: data) {
-                value = v1.maintenance
-            } else {
-                value = try decoder.decode(RuntimeEnvelope.self, from: data).value
-            }
-
-            let validButtons = value.maintenanceButtons.filter { button in
-                guard let components = URLComponents(string: button.url),
-                      let scheme = components.scheme?.lowercased(),
-                      ["http", "https"].contains(scheme),
-                      !button.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return false
-                }
-                return true
-            }
-
-            maintenanceMode = value.maintenanceMode
-            maintenanceNotice = value.maintenanceNotice
-            maintenanceInterval = min(max(TimeInterval(value.maintenanceInterval), 1), 86400)
-            maintenanceButtons = validButtons
-            return true
-        } catch is CancellationError {
-            return false
-        } catch {
-            log("runtime-config: \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    private static var endpoint: String {
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "AppRuntimeConfigURL") as? String {
-            let value = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !value.isEmpty { return value }
-        }
-        return ""
-    }
-
-    private struct RuntimeEnvelope: Decodable {
-        let value: RuntimeValue
-    }
-
-    private struct V1RuntimeEnvelope: Decodable {
-        let maintenance: RuntimeValue
-    }
-
-    private struct RuntimeValue: Decodable {
-        let maintenanceMode: Bool
-        let maintenanceNotice: String
-        let maintenanceInterval: Int
-        let maintenanceButtons: [MaintenanceButton]
-
-        enum CodingKeys: String, CodingKey {
-            case maintenanceMode = "maintenance_mode"
-            case maintenanceNotice = "maintenance_notice"
-            case maintenanceInterval = "maintenance_interval"
-            case maintenanceButtons = "maintenance_buttons"
-        }
-    }
-}
+// MARK: - Startup resource gate finished

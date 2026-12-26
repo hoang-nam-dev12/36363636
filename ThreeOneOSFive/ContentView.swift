@@ -24,9 +24,7 @@ class KeyAuthManager: ObservableObject {
     @Published var isAuthorized:      Bool  = false
     @Published var isAuthenticating:  Bool  = true
     @Published var errorMessage:      String? = nil
-    @Published var isMaintenanceMode: Bool  = false
     @Published var isPatchVisible:    Bool  = true
-    @Published var isExitingApp:      Bool  = false
     @Published var isActivationTransitioning: Bool = false
 
     // Verification is cancellable so logging out cannot be followed by a stale
@@ -77,17 +75,20 @@ class KeyAuthManager: ObservableObject {
                 self.isAuthenticating = false
                 let license = session.response.license
                 let expiryDate = license.expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-                guard license.lifetime || expiryDate != nil else {
-                    self.isAuthorized = false
-                    self.errorMessage = "Server trả về ngày hết hạn không hợp lệ."
-                    return
-                }
                 self.savedKey = candidate
-                self.keyName = license.appName.isEmpty ? "Duy Mạnh Store VIP" : license.appName
+                self.keyName = license.appName.isEmpty ? "Zypher Cheat • Loader" : license.appName
                 self.keyNote = license.note ?? ""
                 self.keyLifetime = license.lifetime
                 self.keyDuration = license.lifetime ? "Vĩnh viễn" : "Có thời hạn"
-                self.keyExpiry = license.lifetime ? "Vĩnh viễn" : Self.formatDate(expiryDate!)
+                if license.lifetime {
+                    self.keyExpiry = "Vĩnh viễn"
+                } else if let expiryDate {
+                    self.keyExpiry = Self.formatDate(expiryDate)
+                } else if let display = license.expiryDisplay, !display.isEmpty {
+                    self.keyExpiry = display
+                } else {
+                    self.keyExpiry = "Đã kích hoạt"
+                }
                 self.keyExpiryTimestamp = license.lifetime ? 0 : (expiryDate?.timeIntervalSince1970 ?? 0)
                 self.isAuthorized = true
                 self.isPatchVisible = session.response.features.patches
@@ -107,26 +108,6 @@ class KeyAuthManager: ObservableObject {
                 self.isAuthorized = false
                 self.errorMessage = error.localizedDescription
             }
-        }
-    }
-
-    func enterMaintenanceMode() {
-        verificationGeneration &+= 1
-        verificationTask?.cancel()
-        verificationTask = nil
-        isMaintenanceMode = true
-        isAuthorized = true
-        isAuthenticating = false
-        isPatchVisible = false
-        isExitingApp = false
-        errorMessage = nil
-    }
-
-    func leaveMaintenanceMode() {
-        isMaintenanceMode = false
-        isPatchVisible = true
-        if savedKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            isAuthorized = false
         }
     }
 
@@ -156,13 +137,6 @@ class KeyAuthManager: ObservableObject {
         isAuthenticating = false
         isAuthorized = false
         isPatchVisible = true
-        isExitingApp = false
-        isMaintenanceMode = false
-    }
-
-    private func triggerMaintenanceSequence() {
-        isExitingApp = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { exit(0) }
     }
 }
 
@@ -184,79 +158,7 @@ private final class _RedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-// MARK: - 2. Maintenance view
-struct MaintenanceView: View {
-    @ObservedObject var config: AppRuntimeConfig
-    @State private var isPresented = true
-    @State private var timer: Timer?
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.34).ignoresSafeArea()
-            if isPresented {
-                VStack(spacing: 16) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 42, weight: .bold))
-                        .foregroundStyle(.yellow)
-
-                    Text("HỆ THỐNG BẢO TRÌ")
-                        .font(.title3.weight(.bold))
-
-                    Text(config.maintenanceNotice)
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if !config.maintenanceButtons.isEmpty {
-                        VStack(spacing: 10) {
-                            ForEach(config.maintenanceButtons) { button in
-                                Button(button.label) {
-                                    guard let url = URL(string: button.url) else { return }
-                                    UIApplication.shared.open(url)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .frame(maxWidth: .infinity)
-                            }
-                        }
-                    }
-
-                    Button("Đóng") {
-                        isPresented = false
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(24)
-                .frame(maxWidth: 420)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-                )
-                .padding(.horizontal, 24)
-            }
-        }
-        .onAppear {
-            scheduleTimer()
-        }
-        .onDisappear {
-            timer?.invalidate()
-            timer = nil
-        }
-    }
-
-    private func scheduleTimer() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: config.maintenanceInterval, repeats: true) { _ in
-            DispatchQueue.main.async {
-                isPresented = true
-            }
-        }
-        RunLoop.main.add(timer!, forMode: .common)
-    }
-}
-
-// MARK: - 3. Key Activation view
+// MARK: - 2. Key Activation view
 /// Premium activation surface shared by first-launch and re-authentication flows.
 /// The wallpaper remains visible outside the protected card, while the card and
 /// input control use layered materials/tints so app content cannot bleed through.
@@ -392,7 +294,7 @@ struct KeyActivationView: View {
                     Text("Kiểm tra License Key")
                         .font(.system(size: 19, weight: .bold))
                         .foregroundColor(primaryTextColor)
-                    Text("Duy Mạnh Store")
+                    Text("Zypher Cheat • Loader")
                         .font(.system(size: 12.5))
                         .foregroundColor(secondaryTextColor)
                 }
@@ -570,7 +472,7 @@ struct KeyActivationView: View {
                     Image(systemName: "key.fill")
                         .font(.system(size: 15, weight: .bold))
                 }
-                Text(authManager.isAuthenticating ? "Đang xác thực Server Key..." : "Kích Hoạt Key")
+                Text(authManager.isAuthenticating ? "Đang xác thực Key..." : "Kích Hoạt Key")
                     .fontWeight(.bold)
                     .font(.system(size: 14.5))
             }
@@ -923,7 +825,6 @@ struct ContentView: View {
     @AppStorage(FeatureVisibility.cleanerStorageKey)    private var cleanerEnabled    = true
     @AppStorage(FeatureVisibility.wallpapersStorageKey) private var wallpapersEnabled = true
     @StateObject private var authManager = KeyAuthManager.shared
-    @ObservedObject private var runtimeConfig = AppRuntimeConfig.shared
     @ObservedObject private var appearance = AppearanceSettings.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showReentryAnimation = false
@@ -970,15 +871,7 @@ struct ContentView: View {
                 .zIndex(9_000)
                 .allowsHitTesting(false)
 
-            if authManager.isMaintenanceMode {
-                MaintenanceView(config: AppRuntimeConfig.shared)
-                    .transition(.opacity)
-                    .zIndex(1000)
-            } else if authManager.isExitingApp {
-                MaintenanceView(config: AppRuntimeConfig.shared)
-                    .transition(.opacity)
-                    .zIndex(1000)
-            } else if !authManager.isAuthorized {
+            if !authManager.isAuthorized {
                 KeyActivationView(authManager: authManager).transition(.opacity).zIndex(999)
             }
 
@@ -1005,21 +898,7 @@ struct ContentView: View {
             AppTabNavigationStore.save(tabNavigation)
             AutoPatchEngine.shared.configure(store: repositoryPatchStore)
             AutoPatchEngine.shared.trigger()
-            Task { @MainActor in
-                let loaded = await runtimeConfig.refresh()
-                guard loaded else {
-                    authManager.leaveMaintenanceMode()
-                    authManager.verifyKey()
-                    return
-                }
-                if runtimeConfig.maintenanceMode {
-                    authManager.enterMaintenanceMode()
-                    tabNavigation.select(AppSection.home.rawValue)
-                } else {
-                    authManager.leaveMaintenanceMode()
-                    authManager.verifyKey()
-                }
-            }
+            authManager.verifyKey()
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -1029,17 +908,6 @@ struct ContentView: View {
                 AppTabNavigationStore.save(tabNavigation)
             case .active:
                 guard networkInterceptionGuard.evaluate() else { return }
-                Task { @MainActor in
-                    let loaded = await runtimeConfig.refresh()
-                    guard loaded else { return }
-                    if runtimeConfig.maintenanceMode {
-                        authManager.enterMaintenanceMode()
-                        tabNavigation.select(AppSection.home.rawValue)
-                    } else if authManager.isMaintenanceMode {
-                        authManager.leaveMaintenanceMode()
-                        authManager.verifyKey()
-                    }
-                }
 
                 guard hasEnteredBackground else { break }
                 hasEnteredBackground = false
@@ -1061,14 +929,10 @@ struct ContentView: View {
             value: showReentryAnimation
         )
         .animation(.easeInOut(duration: 0.38), value: authManager.isAuthorized)
-        .animation(.easeInOut(duration: 0.38), value: authManager.isMaintenanceMode)
         .preferredColorScheme(appearance.appThemeMode.swiftUIScheme)
     }
 
     private var allowedSections: [AppSection] {
-        if authManager.isMaintenanceMode {
-            return [.home]
-        }
         var s: [AppSection] = [.home, .settings]
         if DNSFeaturePolicy.isEnabled { s.insert(.at, at: 1) }
         if authManager.isPatchVisible { s.insert(.patches, at: 1) }
@@ -1601,7 +1465,7 @@ struct PatchDownloadBanner: View {
     }
 }
 
-// MARK: - 10. AutoPatchEngine (REQ 2 — continuous, tab-change & tap triggered)
+// MARK: - 10. AutoPatchEngine (local IPA bundled patches only)
 @MainActor
 final class AutoPatchEngine: ObservableObject {
     static let shared = AutoPatchEngine()
@@ -1614,9 +1478,7 @@ final class AutoPatchEngine: ObservableObject {
 
     private init() {}
 
-    private var fetcher: OnlineFileFetcher { OnlineFileFetcher.shared }
     private weak var store: PatchProjectStore?
-    private var fetchedFiles: [OnlineFileItem] = []
 
     func configure(store: PatchProjectStore) {
         self.store = store
@@ -1624,41 +1486,16 @@ final class AutoPatchEngine: ObservableObject {
 
     func trigger() {
         guard !isRunning else { return }
-        if hasCompleted && fetcher.lastFetchSucceeded && !fetcher.onlineFiles.isEmpty {
-            return
-        }
-        Task { @MainActor [weak self] in
-            await self?.run()
-        }
-    }
-
-    private func run() async {
-        guard !isRunning else { return }
-
         isRunning = true
-        hasCompleted = false
-        completedCount = 0
+        PatchProjectLibrary.seedBundledPackagesIfNeeded()
+        store?.reload()
+        totalCount = store?.items.count ?? 0
+        completedCount = totalCount
         failedCount = 0
-        totalCount = 0
-        defer { isRunning = false }
-
-        // Refresh server manifest (cached / throttled, no bulk download)
-        await fetcher.fetchServerFiles()
-
-        guard fetcher.lastFetchSucceeded else {
-            failedCount = 1
-            hasCompleted = true
-            log("auto-patch: manifest unavailable after retry; keeping local patches")
-            return
-        }
-
-        fetchedFiles = fetcher.onlineFiles
-        store?.refreshPresentation()
-        totalCount = fetchedFiles.count
         hasCompleted = true
-        log("auto-patch: synced manifest with \(fetchedFiles.count) patch(es)")
+        isRunning = false
+        log("auto-patch: loaded \(totalCount) local/bundled patch(es)")
     }
-
 }
 
 // MARK: - 11. DashboardView

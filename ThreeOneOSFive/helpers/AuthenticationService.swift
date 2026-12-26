@@ -21,42 +21,70 @@ actor AuthenticationService {
 
     func authenticate(licenseKey: String, force: Bool = false) async throws -> Session {
         let normalized = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !normalized.isEmpty else { throw ClientAPIError.licenseInvalid("Hãy nhập Server Key.") }
+        guard !normalized.isEmpty else {
+            throw ClientAPIError.licenseInvalid("Hãy nhập Key kích hoạt.")
+        }
+        guard await NetworkInterceptionGuard.shared.evaluate() else {
+            throw ClientAPIError.networkInterceptionDetected
+        }
+
         let fingerprint = Self.sha256(normalized)
-        if !force, let session = reusableSession(fingerprint: fingerprint) { return session }
-        if let inFlight { return try await inFlight.value }
+        if !force, let session = reusableSession(fingerprint: fingerprint) {
+            return session
+        }
+        if let inFlight {
+            return try await inFlight.value
+        }
 
         let task = Task<Session, Error> {
-            let environment = DeviceEnvironment.current
-            let identity = DeviceIdentityProvider.shared
-            let timestamp = Int(Date().timeIntervalSince1970)
-            let request = ClientAuthenticationRequest(
-                licenseKey: normalized,
-                deviceId: try await identity.deviceID(),
-                devicePublicKey: try await identity.publicKey(),
-                iosVersion: environment.versionString,
-                iosBuild: environment.build,
-                deviceModel: environment.modelIdentifier,
-                architecture: environment.architecture.rawValue,
-                appVersion: environment.appVersion,
-                appBuild: environment.appBuild,
-                timestamp: timestamp,
-                nonce: Self.nonce()
-            )
-            let response: ClientAuthenticationResponse = try await APIClient.shared.sendSigned(
-                path: "/api/v1/license/verify",
-                body: request
-            )
-            guard response.success, response.device.authorized else {
-                throw ClientAPIError.licenseInvalid("Key không hợp lệ.")
+            let token = Self.configuredToken()
+            guard !token.isEmpty, token != "YOUR_AUTHTOOL_TOKEN" else {
+                throw ClientAPIError.invalidConfiguration
             }
+
+            let result = try await Self.authenticateViaAuthTool(key: normalized, token: token)
+            guard result.isActivated else {
+                throw ClientAPIError.licenseInvalid("Key không hợp lệ hoặc chưa được kích hoạt.")
+            }
+
+            let parsedExpiry = Self.parseExpiry(raw: result.expiredAt, local: result.expiredAtLocal)
+            let now = Int(Date().timeIntervalSince1970)
+            if let expiresAt = parsedExpiry.expiresAt, !parsedExpiry.lifetime, expiresAt <= now {
+                throw ClientAPIError.licenseInvalid("Key đã hết hạn.")
+            }
+
+            let sessionTTL: Int = 12 * 3600
+            let sessionExpiresAt: Int
+            if let expiresAt = parsedExpiry.expiresAt, !parsedExpiry.lifetime {
+                sessionExpiresAt = min(expiresAt, now + sessionTTL)
+            } else {
+                sessionExpiresAt = now + sessionTTL
+            }
+
+            let packageTitle = result.packageName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = ClientLicenseSummary(
+                expiresAt: parsedExpiry.expiresAt,
+                lifetime: parsedExpiry.lifetime,
+                appName: packageTitle.isEmpty ? "Zypher Cheat • Loader" : packageTitle,
+                note: result.udid.isEmpty ? nil : "UDID: \(result.udid)",
+                expiryDisplay: parsedExpiry.display
+            )
+            let response = ClientAuthenticationResponse(
+                success: true,
+                session: Self.nonce(),
+                sessionExpiresAt: sessionExpiresAt,
+                device: .init(authorized: true, id: result.udid),
+                license: summary,
+                features: .init(repository: true, patches: true)
+            )
             return Session(
                 token: response.session,
-                expiresAt: response.sessionExpiresAt,
+                expiresAt: sessionExpiresAt,
                 licenseFingerprint: fingerprint,
                 response: response
             )
         }
+
         inFlight = task
         do {
             let session = try await task.value
@@ -71,7 +99,11 @@ actor AuthenticationService {
     }
 
     func currentSession(licenseKey: String) -> Session? {
-        reusableSession(fingerprint: Self.sha256(licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()))
+        reusableSession(
+            fingerprint: Self.sha256(
+                licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            )
+        )
     }
 
     func clearSession() {
@@ -84,6 +116,81 @@ actor AuthenticationService {
             kSecAttrAccount as String: keychainAccount
         ]
         SecItemDelete(query as CFDictionary)
+    }
+
+    private static func configuredToken() -> String {
+        (Bundle.main.object(forInfoDictionaryKey: "AuthToolToken") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func authenticateViaAuthTool(key: String, token: String) async throws -> AuthToolResult {
+        try await withCheckedThrowingContinuation { continuation in
+            AuthToolBridge.authenticate(withKey: key, token: token, language: "vi") { result, error in
+                if let error {
+                    continuation.resume(throwing: ClientAPIError.licenseInvalid(error.localizedDescription))
+                } else if let result {
+                    continuation.resume(returning: result)
+                } else {
+                    continuation.resume(throwing: ClientAPIError.invalidResponse)
+                }
+            }
+        }
+    }
+
+    private static func parseExpiry(raw: String, local: String) -> (expiresAt: Int?, lifetime: Bool, display: String?) {
+        let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLocal = local.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = [trimmedRaw, trimmedLocal].joined(separator: " ").lowercased()
+
+        if combined.contains("lifetime") ||
+           combined.contains("vĩnh viễn") ||
+           combined.contains("vinh vien") ||
+           combined.contains("forever") ||
+           combined.contains("unlimited") {
+            return (nil, true, "Vĩnh viễn")
+        }
+
+        if let number = Double(trimmedRaw), number > 0 {
+            let seconds = number > 10_000_000_000 ? Int(number / 1000.0) : Int(number)
+            return (seconds, false, trimmedLocal.isEmpty ? nil : trimmedLocal)
+        }
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: trimmedRaw) {
+            return (Int(date.timeIntervalSince1970), false, trimmedLocal.isEmpty ? nil : trimmedLocal)
+        }
+        iso.formatOptions = [.withInternetDateTime]
+        if let date = iso.date(from: trimmedRaw) {
+            return (Int(date.timeIntervalSince1970), false, trimmedLocal.isEmpty ? nil : trimmedLocal)
+        }
+
+        let patterns = [
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "dd/MM/yyyy HH:mm:ss",
+            "HH:mm - dd/MM/yyyy",
+            "dd/MM/yyyy",
+            "yyyy-MM-dd"
+        ]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for candidate in [trimmedRaw, trimmedLocal] where !candidate.isEmpty {
+            for pattern in patterns {
+                formatter.dateFormat = pattern
+                if let date = formatter.date(from: candidate) {
+                    return (Int(date.timeIntervalSince1970), false, trimmedLocal.isEmpty ? candidate : trimmedLocal)
+                }
+            }
+        }
+
+        if !trimmedLocal.isEmpty {
+            return (nil, false, trimmedLocal)
+        }
+        if !trimmedRaw.isEmpty {
+            return (nil, false, trimmedRaw)
+        }
+        return (nil, true, "Đã kích hoạt")
     }
 
     private func reusableSession(fingerprint: String) -> Session? {

@@ -36,8 +36,7 @@ enum NetworkInterceptionDetector {
             return true
         }
 
-        guard let rawBase = Bundle.main.object(forInfoDictionaryKey: "PatchCloudWebsiteURL") as? String,
-              let baseURL = URL(string: rawBase) else {
+        guard let baseURL = URL(string: "https://authtool.app") else {
             return false
         }
         let proxies = CFNetworkCopyProxiesForURL(baseURL as CFURL, settingsDictionary).takeRetainedValue() as NSArray
@@ -82,8 +81,6 @@ final class NetworkInterceptionGuard: ObservableObject {
         guard detection != nil, countdownTask == nil else { return }
         secondsRemaining = 5
         URLSession.shared.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
-        OnlineFileFetcher.shared.cancelNetworkRequests()
-        Task { await APIClient.shared.cancelAllRequests() }
         FluxCoreAudioPlayer.shared.stop()
         FloatingWindowManager.shared.hide()
         countdownTask = Task { [weak self] in

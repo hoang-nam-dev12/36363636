@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/images/app-icon.png" width="132" alt="Duy Mạnh Store app icon">
+  <img src="docs/images/app-icon.png" width="132" alt="Zypher-Cheat app icon">
 </p>
 
-<h1 align="center">Duy Mạnh Store</h1>
+<h1 align="center">Zypher-Cheat</h1>
 
 <p align="center">
   A native iOS workspace for app-container files, portable .3105 patches, limited cleanup, and PosterBoard wallpaper packages.
@@ -22,16 +22,16 @@
 </p>
 
 > [!WARNING]
-> Duy Mạnh Store is research software for personal device management. Keep a backup and use it only on devices and data you own. Simulator screenshots demonstrate UI only; they do not verify device-level access.
+> Zypher-Cheat is research software for personal device management. Keep a backup and use it only on devices and data you own. Simulator screenshots demonstrate UI only; they do not verify device-level access.
 
 ## Preview
 
 <p align="center">
-  <img src="docs/images/home.png" width="245" alt="Duy Mạnh Store Home">
+  <img src="docs/images/home.png" width="245" alt="Zypher-Cheat Home">
   &nbsp;
-  <img src="docs/images/patches.png" width="245" alt="Duy Mạnh Store Patches">
+  <img src="docs/images/patches.png" width="245" alt="Zypher-Cheat Patches">
   &nbsp;
-  <img src="docs/images/cleaner.png" width="245" alt="Duy Mạnh Store Cleaner">
+  <img src="docs/images/cleaner.png" width="245" alt="Zypher-Cheat Cleaner">
 </p>
 
 ## What's new in 1.1.0
@@ -106,7 +106,7 @@ Do not publish logs, app containers, cookies, account databases, or patch payloa
 
 ## Credits
 
-Duy Mạnh Store is based on the 3105 project developed and designed by [YangJiii](https://x.com/duongduong0908).
+Zypher-Cheat is based on the 3105 project developed and designed by [YangJiii](https://x.com/duongduong0908).
 
 Special thanks to [0xjohnny](https://x.com/0xjohnny) for [FilzaSlop](https://github.com/0xjohnnydev/FilzaSlop) and related research:
 

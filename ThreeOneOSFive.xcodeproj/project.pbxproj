@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		3105P200 /* BundledPatches in Resources */ = {isa = PBXBuildFile; fileRef = 3105P100; };
 		3105N202 /* DynamicAssets.json in Resources */ = {isa = PBXBuildFile; fileRef = 3105N102; };
 		3105N200 /* DynamicAssetSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N100; };
 		3105N201 /* DynamicAssetRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105N101; };
@@ -86,15 +87,16 @@
 		3105R200 /* DeviceEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R100; };
 		3105R201 /* CompatibilityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R101; };
 		3105R202 /* APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R102; };
-		3105R203 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R103; };
 		3105R204 /* DeviceIdentityProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R104; };
 		3105R205 /* AuthenticationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R105; };
 		3105R206 /* AppLifecycleCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R106; };
-		3105R207 /* PatchDownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R107; };
 		3105R208 /* NetworkInterceptionGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105R108; };
+		3105T200 /* AuthToolBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105T101; };
+		3105T201 /* libAPIClient.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 3105T103; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		3105P100 /* BundledPatches */ = {isa = PBXFileReference; lastKnownFileType = folder; path = BundledPatches; sourceTree = "<group>"; };
 		3105N102 /* DynamicAssets.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = DynamicAssets.json; sourceTree = "<group>"; };
 		3105N100 /* DynamicAssetSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicAssetSyncService.swift; sourceTree = "<group>"; };
 		3105N101 /* DynamicAssetRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicAssetRouter.swift; sourceTree = "<group>"; };
@@ -192,12 +194,14 @@
 		3105R100 /* DeviceEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceEnvironment.swift; sourceTree = "<group>"; };
 		3105R101 /* CompatibilityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompatibilityManager.swift; sourceTree = "<group>"; };
 		3105R102 /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
-		3105R103 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		3105R104 /* DeviceIdentityProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentityProvider.swift; sourceTree = "<group>"; };
 		3105R105 /* AuthenticationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticationService.swift; sourceTree = "<group>"; };
 		3105R106 /* AppLifecycleCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycleCoordinator.swift; sourceTree = "<group>"; };
-		3105R107 /* PatchDownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PatchDownloadManager.swift; sourceTree = "<group>"; };
 		3105R108 /* NetworkInterceptionGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkInterceptionGuard.swift; sourceTree = "<group>"; };
+		3105T100 /* AuthToolBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AuthToolBridge.h; sourceTree = "<group>"; };
+		3105T101 /* AuthToolBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AuthToolBridge.m; sourceTree = "<group>"; };
+		3105T102 /* APIClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = API/APIClient.h; sourceTree = "<group>"; };
+		3105T103 /* libAPIClient.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = API/libAPIClient.a; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -205,6 +209,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3105T201,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -222,6 +227,9 @@
 		3105A401 /* ThreeOneOSFive */ = {
 			isa = PBXGroup;
 			children = (
+				3105T102 /* APIClient.h */,
+				3105T103 /* libAPIClient.a */,
+				3105P100 /* BundledPatches */,
 				3105N102 /* DynamicAssets.json */,
 				3105A050 /* ThreeOneOSFive-Bridging-Header.h */,
 				3105A060 /* Info.plist */,
@@ -335,12 +343,12 @@
 				3105R100 /* DeviceEnvironment.swift */,
 				3105R101 /* CompatibilityManager.swift */,
 				3105R102 /* APIModels.swift */,
-				3105R103 /* APIClient.swift */,
 				3105R104 /* DeviceIdentityProvider.swift */,
 				3105R105 /* AuthenticationService.swift */,
 				3105R106 /* AppLifecycleCoordinator.swift */,
-				3105R107 /* PatchDownloadManager.swift */,
 				3105R108 /* NetworkInterceptionGuard.swift */,
+				3105T100 /* AuthToolBridge.h */,
+				3105T101 /* AuthToolBridge.m */,
 			);
 			path = helpers;
 			sourceTree = "<group>";
@@ -421,6 +429,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3105P200,
 				3105N202,
 				3105A211,
 				3105A228,
@@ -499,12 +508,11 @@
 				3105R200,
 				3105R201,
 				3105R202,
-				3105R203,
 				3105R204,
 				3105R205,
 				3105R206,
-				3105R207,
 				3105R208,
+				3105T200,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -544,6 +552,7 @@
 				MARKETING_VERSION = 2.0;
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
+					"$(SRCROOT)/ThreeOneOSFive/API",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -594,6 +603,7 @@
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
+					"$(SRCROOT)/ThreeOneOSFive/API",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",

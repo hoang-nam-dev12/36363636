@@ -54,4 +54,7 @@ UIImage * _Nullable iconForBundleID(NSString *bundleID);
 NSDictionary *appInfoForBundleID(NSString *bundleID);
 BOOL openApplicationForBundleID(NSString *bundleID);
 
+// helpers/AuthToolBridge.h
+#import "helpers/AuthToolBridge.h"
+
 #endif /* FLUXCORE_SWIFT_BRIDGE_H */

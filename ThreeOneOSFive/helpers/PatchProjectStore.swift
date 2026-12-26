@@ -38,6 +38,7 @@ final class PatchProjectStore: ObservableObject {
     private var pendingUnlock: PendingUnlock?
 
     init() {
+        PatchProjectLibrary.seedBundledPackagesIfNeeded()
         reload()
     }
 

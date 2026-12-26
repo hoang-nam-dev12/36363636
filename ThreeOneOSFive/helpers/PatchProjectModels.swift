@@ -52,7 +52,7 @@ struct PatchDirectory: Codable, Identifiable, Hashable, Sendable {
 /// packages imported manually on the device.
 enum PatchType: String, CaseIterable, Identifiable, Sendable {
     case aim = "Aim"
-    case visual = "Hiển thị"
+    case visual = "Định vị"
     case mod = "Mod"
     case utility = "Tiện ích"
     case other = "Khác"
@@ -62,7 +62,7 @@ enum PatchType: String, CaseIterable, Identifiable, Sendable {
     var shortLabel: String {
         switch self {
         case .aim: return "AIM"
-        case .visual: return "ESP"
+        case .visual: return "ĐỊNH VỊ"
         case .mod: return "MOD"
         case .utility: return "TIỆN ÍCH"
         case .other: return "KHÁC"
@@ -72,7 +72,7 @@ enum PatchType: String, CaseIterable, Identifiable, Sendable {
     static func serverCategory(_ raw: String?) -> PatchType? {
         switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "aim": return .aim
-        case "visual": return .visual
+        case "visual", "esp", "holo": return .visual
         case "mod": return .mod
         case "utility": return .utility
         case "other": return .other
@@ -89,10 +89,10 @@ enum PatchType: String, CaseIterable, Identifiable, Sendable {
         if normalized.range(of: #"\baim\b"#, options: .regularExpression) != nil {
             return .aim
         }
-        if normalized.range(of: #"\b(holo|visual|esp)\b"#, options: .regularExpression) != nil {
+        if normalized.range(of: #"\b(holo|visual|esp|anten|antenna|chams|dinh vi)\b"#, options: .regularExpression) != nil {
             return .visual
         }
-        if normalized.range(of: #"\b(utility|tien ich)\b"#, options: .regularExpression) != nil {
+        if normalized.range(of: #"\b(utility|tien ich|file goc|goc|backup|restore)\b"#, options: .regularExpression) != nil {
             return .utility
         }
         if normalized.range(of: #"\b(other|khac)\b"#, options: .regularExpression) != nil {
@@ -105,6 +105,7 @@ enum PatchType: String, CaseIterable, Identifiable, Sendable {
 /// Game/division inferred from the patch name.
 enum PatchGame: String, CaseIterable, Identifiable, Sendable {
     case ffth = "FFTH"
+    case ffvn = "FFVN"
     case ffm = "FFM"
 
     var id: String { rawValue }
@@ -118,10 +119,50 @@ enum PatchGame: String, CaseIterable, Identifiable, Sendable {
         if normalized.range(of: #"\bFFTH\b"#, options: .regularExpression) != nil {
             return .ffth
         }
+        if normalized.range(of: #"\bFFVN\b"#, options: .regularExpression) != nil {
+            return .ffvn
+        }
         if normalized.range(of: #"\bFFM\b"#, options: .regularExpression) != nil {
             return .ffm
         }
         return nil
+    }
+}
+
+/// Static classification overrides for `.3105` packages bundled with the app.
+enum BundledPatchCatalog {
+    struct Metadata: Sendable {
+        let game: PatchGame
+        let type: PatchType
+    }
+
+    private static let byPackageID: [String: Metadata] = [
+        // FFTH (com.dts.freefireth)
+        "689817b5-2901-4c2e-aa0f-789e1dca7e7b": Metadata(game: .ffth, type: .aim),
+        "295080c4-fcca-43f3-8809-5a81cd727621": Metadata(game: .ffth, type: .aim),
+        "760eff29-58c0-49b4-91ed-45791398f0e4": Metadata(game: .ffth, type: .aim),
+        "44752dc1-6dff-4bdd-9c6e-ac9864e60fd9": Metadata(game: .ffth, type: .aim),
+        "551479c2-5c05-46e8-80ce-e02517d12cfe": Metadata(game: .ffth, type: .aim),
+        "8c83cf22-fc5e-4a72-b011-5691bd175373": Metadata(game: .ffth, type: .aim),
+        "5c5896e9-65c0-40d2-8a31-0857df5c3713": Metadata(game: .ffth, type: .utility),
+        "96f63897-f168-41ae-bce0-9f63c3300830": Metadata(game: .ffth, type: .mod),
+
+        // FFVN (com.garena.ffvn)
+        "c96f8a61-a2c8-4a02-b421-c99c0a3cc1f4": Metadata(game: .ffvn, type: .aim),
+        "54e1a5c4-ef41-441d-8e50-eaff407a354f": Metadata(game: .ffvn, type: .aim),
+        "937f36a8-4ece-4dd7-8b1d-6c104aa4fd05": Metadata(game: .ffvn, type: .aim),
+        "7163688a-d8ae-45a6-931a-7c2848567baa": Metadata(game: .ffvn, type: .aim),
+        "ed6440d7-9493-4d38-9ce6-eb39b1b2a951": Metadata(game: .ffvn, type: .aim),
+        "435bfdfa-0261-4ad4-8a74-f17e1ed3a674": Metadata(game: .ffvn, type: .aim),
+        "5b55aa72-9b98-4f86-9c9d-84b6b77df62e": Metadata(game: .ffvn, type: .visual),
+        "3221ddbc-4b9d-41fb-b1af-a438c49bf36e": Metadata(game: .ffvn, type: .visual),
+        "321bbad0-765c-4e89-88a1-4b17c5ef6597": Metadata(game: .ffvn, type: .utility),
+        "29062fb2-59e3-4dd0-bb6e-d9ef087f325b": Metadata(game: .ffvn, type: .mod),
+        "ad91d6e5-7e19-4a5b-83a3-6fc04b0b736c": Metadata(game: .ffvn, type: .mod)
+    ]
+
+    static func metadata(for packageID: UUID) -> Metadata? {
+        byPackageID[packageID.uuidString.lowercased()]
     }
 }
 

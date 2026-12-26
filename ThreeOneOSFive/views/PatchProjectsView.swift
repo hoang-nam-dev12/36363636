@@ -10,1348 +10,16 @@ private enum PatchPackagePickerPolicy {
     static let copiesSelectedDocument = true
 }
 
-// MARK: - Online file model (unchanged)
-struct OnlineFileItem: Codable, Identifiable, Equatable {
-    let id: String
-    let title: String
-    let filename: String
-    let url: String
-    let status: Bool
-    let created_at: Int
-    let sha256: String?
-    let packageID: String?
-    let game: String?
-    let category: String?
-    let password: String?
-    let size: Int?
-
-    init(
-        id: String,
-        title: String,
-        filename: String,
-        url: String,
-        status: Bool,
-        created_at: Int,
-        sha256: String? = nil,
-        packageID: String? = nil,
-        game: String? = nil,
-        category: String? = nil,
-        password: String? = nil,
-        size: Int? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.filename = filename
-        self.url = url
-        self.status = status
-        self.created_at = created_at
-        self.sha256 = sha256
-        self.packageID = packageID
-        self.game = game
-        self.category = category
-        self.password = password
-        self.size = size
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, filename, url, status, created_at, sha256
-        case game, category, password, size
-        case packageID = "package_id"
-    }
-}
-
-// MARK: - Persisted server classification
-
-/// Keeps the website's game/category choices attached to an imported package.
-/// The .3105 package format predates these fields, so the classification must
-/// be retained alongside the local library rather than inferred from its name.
-private enum ServerPatchMetadataStore {
-    struct Record: Codable, Hashable {
-        let serverID: String
-        let packageID: String?
-        let title: String
-        let filename: String
-        let game: String
-        let category: String
-    }
-
-    private final class MemoryCache: @unchecked Sendable {
-        let lock = NSLock()
-        var records: [Record]?
-        var map: [String: String]?
-    }
-
-    private static let storageKey = "PatchProjects.serverMetadata.v1"
-    private static let packageIDMapKey = "PatchProjects.serverPackageIDMap.v1"
-    private static let memoryCache = MemoryCache()
-
-    private static func loadMap() -> [String: String] {
-        memoryCache.lock.lock()
-        defer { memoryCache.lock.unlock() }
-        if let map = memoryCache.map {
-            return map
-        }
-        let map = UserDefaults.standard.dictionary(forKey: packageIDMapKey) as? [String: String] ?? [:]
-        memoryCache.map = map
-        return map
-    }
-
-    private static func saveMapping(serverID: String, packageID: String) {
-        var map = loadMap()
-        map[serverID] = packageID
-        map[packageID] = serverID
-        memoryCache.lock.lock()
-        memoryCache.map = map
-        memoryCache.lock.unlock()
-        UserDefaults.standard.set(map, forKey: packageIDMapKey)
-    }
-
-    static func replace(with files: [OnlineFileItem]) {
-        let previous = Dictionary(uniqueKeysWithValues: load().map { ($0.serverID, $0) })
-        let map = loadMap()
-        let records = files.compactMap { file -> Record? in
-            guard let fresh = record(from: file) else { return nil }
-            if let directID = normalizedPackageID(file.packageID) {
-                return replacingPackageID(in: fresh, with: directID)
-            }
-            if let associatedID = previous[file.id]?.packageID ?? map[file.id] {
-                return replacingPackageID(in: fresh, with: associatedID)
-            }
-            return fresh
-        }
-        save(records)
-    }
-
-    static func associate(_ file: OnlineFileItem, packageID: UUID) {
-        let idStr = packageID.uuidString.lowercased()
-        saveMapping(serverID: file.id, packageID: idStr)
-        guard let fresh = record(from: file) else { return }
-        var records = load()
-        let associated = replacingPackageID(
-            in: fresh,
-            with: idStr
-        )
-        if let index = records.firstIndex(where: { $0.serverID == file.id }) {
-            records[index] = associated
-        } else {
-            records.append(associated)
-        }
-        save(records)
-    }
-
-    static func packageID(for file: OnlineFileItem) -> String? {
-        if let existing = load().first(where: { $0.serverID == file.id })?.packageID {
-            return existing
-        }
-        return loadMap()[file.id]
-    }
-
-    static func record(for item: PatchLibraryItem) -> Record? {
-        let records = load()
-        let packageID = item.summary.packageID.uuidString.lowercased()
-        if let exact = records.first(where: { $0.packageID == packageID }) {
-            return exact
-        }
-
-        let map = loadMap()
-        if let serverID = map[packageID],
-           let exact = records.first(where: { $0.serverID == serverID }) {
-            return exact
-        }
-
-        var identities = Set<String>()
-        identities.insert(normalizedIdentity(item.packageURL.deletingPathExtension().lastPathComponent))
-        if let projectName = item.project?.name {
-            identities.insert(normalizedIdentity(projectName))
-        }
-        identities.remove("")
-
-        return records.first { record in
-            let recordIdentities = [
-                normalizedIdentity(record.title),
-                normalizedIdentity(URL(fileURLWithPath: record.filename).deletingPathExtension().lastPathComponent)
-            ]
-            return recordIdentities.contains(where: identities.contains)
-        }
-    }
-
-    static func displayTitle(for item: PatchLibraryItem) -> String {
-        if let title = record(for: item)?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-           !title.isEmpty {
-            return title
-        }
-        if let projectName = item.project?.name.trimmingCharacters(in: .whitespacesAndNewlines),
-           !projectName.isEmpty {
-            return projectName
-        }
-        return item.packageURL.deletingPathExtension().lastPathComponent
-    }
-
-    private static func record(from file: OnlineFileItem) -> Record? {
-        guard let game = normalizedGame(file.game),
-              let category = PatchType.serverCategory(file.category) else {
-            return nil
-        }
-        return Record(
-            serverID: file.id,
-            packageID: normalizedPackageID(file.packageID),
-            title: file.title,
-            filename: file.filename,
-            game: game,
-            category: categoryKey(category)
-        )
-    }
-
-    private static func load() -> [Record] {
-        memoryCache.lock.lock()
-        defer { memoryCache.lock.unlock() }
-        if let records = memoryCache.records {
-            return records
-        }
-        let records: [Record]
-        if let data = UserDefaults.standard.data(forKey: storageKey),
-           let decoded = try? JSONDecoder().decode([Record].self, from: data) {
-            records = decoded
-        } else {
-            records = []
-        }
-        memoryCache.records = records
-        return records
-    }
-
-    private static func save(_ records: [Record]) {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        UserDefaults.standard.set(data, forKey: storageKey)
-        memoryCache.lock.lock()
-        memoryCache.records = records
-        memoryCache.lock.unlock()
-    }
-
-    private static func replacingPackageID(in record: Record, with packageID: String) -> Record {
-        Record(
-            serverID: record.serverID,
-            packageID: packageID,
-            title: record.title,
-            filename: record.filename,
-            game: record.game,
-            category: record.category
-        )
-    }
-
-    private static func normalizedGame(_ raw: String?) -> String? {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              ["all", "ff", "ffm", "capcut", "pubg", "lienquan", "locket"].contains(value) else {
-            return nil
-        }
-        return value
-    }
-
-    private static func normalizedPackageID(_ raw: String?) -> String? {
-        guard let raw, let uuid = UUID(uuidString: raw) else { return nil }
-        return uuid.uuidString.lowercased()
-    }
-
-    private static func categoryKey(_ category: PatchType) -> String {
-        switch category {
-        case .aim: return "aim"
-        case .visual: return "visual"
-        case .mod: return "mod"
-        case .utility: return "utility"
-        case .other: return "other"
-        }
-    }
-
-    private static func normalizedIdentity(_ raw: String) -> String {
-        String(
-            raw.unicodeScalars
-                .filter { CharacterSet.alphanumerics.contains($0) }
-                .map { Character($0) }
-        ).lowercased()
-    }
-}
-
-// MARK: - Online file fetcher
-@MainActor
-final class OnlineFileFetcher: ObservableObject {
-    static let shared = OnlineFileFetcher()
-
-    @Published var onlineFiles: [OnlineFileItem] = []
-    @Published var isLoading: Bool = false
-    @Published var downloadingIDs: Set<String> = []
-    private(set) var lastFetchSucceeded = false
-    private var localPackageIDByIdentity: [String: String] = [:]
-    private var hasPreparedLocalIndex = false
-    private var lastFetchDate: Date?
-    private let minFetchInterval: TimeInterval = 600 // 10 minutes
-
-    private lazy var manifestSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 35
-        config.waitsForConnectivity = true
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.urlCache = nil
-        config.connectionProxyDictionary = [:]
-        config.httpMaximumConnectionsPerHost = 1
-        return URLSession(configuration: config)
-    }()
-
-    private lazy var downloadSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 45
-        config.timeoutIntervalForResource = 300
-        config.waitsForConnectivity = true
-        config.requestCachePolicy = .reloadRevalidatingCacheData
-        config.connectionProxyDictionary = [:]
-        config.httpMaximumConnectionsPerHost = 2
-        return URLSession(configuration: config)
-    }()
-
-    private var manifestURL: URL? {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "PatchCloudManifestURL") as? String else {
-            return nil
-        }
-        return URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    func cancelNetworkRequests() {
-        manifestSession.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
-        downloadSession.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
-        isLoading = false
-        downloadingIDs.removeAll()
-    }
-
-    func fetchServerFiles(force: Bool = false) async {
-        guard NetworkInterceptionGuard.shared.evaluate() else {
-            lastFetchSucceeded = false
-            return
-        }
-        guard !isLoading else { return }
-        if !force, let last = lastFetchDate, Date().timeIntervalSince(last) < minFetchInterval, !onlineFiles.isEmpty {
-            log("online-files: skipped fetch, cached manifest still fresh")
-            return
-        }
-
-        guard let baseURL = manifestURL else {
-            onlineFiles = []
-            lastFetchSucceeded = false
-            log("online-files: PatchCloudManifestURL is missing or invalid")
-            return
-        }
-        isLoading = true
-        lastFetchSucceeded = false
-        defer { isLoading = false }
-
-        for attempt in 1...3 {
-            if Task.isCancelled { return }
-            do {
-                guard var components = URLComponents(
-                    url: baseURL,
-                    resolvingAgainstBaseURL: false
-                ) else {
-                    throw URLError(.badURL)
-                }
-                var queryItems = components.queryItems ?? []
-                queryItems.removeAll { $0.name == "_sync" }
-                queryItems.append(
-                    URLQueryItem(
-                        name: "_sync",
-                        value: "\(Int(Date().timeIntervalSince1970))-\(attempt)"
-                    )
-                )
-                components.queryItems = queryItems
-                guard let requestURL = components.url else {
-                    throw URLError(.badURL)
-                }
-
-                var request = URLRequest(
-                    url: requestURL,
-                    cachePolicy: .reloadIgnoringLocalCacheData,
-                    timeoutInterval: 20
-                )
-                request.httpMethod = "GET"
-                request.setValue("application/json", forHTTPHeaderField: "Accept")
-                request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
-                request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-
-                let (data, response) = try await manifestSession.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse,
-                      (200...299).contains(httpResponse.statusCode) else {
-                    throw URLError(.badServerResponse)
-                }
-                let decoded = try JSONDecoder().decode([OnlineFileItem].self, from: data)
-                var seenPackageIDs = Set<String>()
-                let activeFiles = decoded
-                    .filter { $0.status }
-                    .sorted { $0.created_at > $1.created_at }
-                    .filter { file in
-                        guard let rawID = file.packageID,
-                              let packageID = UUID(uuidString: rawID)?.uuidString.lowercased() else {
-                            return true
-                        }
-                        return seenPackageIDs.insert(packageID).inserted
-                    }
-                ServerPatchMetadataStore.replace(with: activeFiles)
-                onlineFiles = activeFiles
-                lastFetchSucceeded = true
-                lastFetchDate = Date()
-                log("online-files: synced \(activeFiles.count) patch(es) from server")
-                return
-            } catch is CancellationError {
-                return
-            } catch {
-                log("online-files: attempt \(attempt)/3 failed – \(error.localizedDescription)")
-                if attempt < 3 {
-                    try? await Task.sleep(for: .milliseconds(450 * attempt))
-                }
-            }
-        }
-    }
-
-    /// Tải một patch đơn lẻ khi người dùng yêu cầu (on-demand download)
-    func downloadSinglePatch(file: OnlineFileItem, store: PatchProjectStore) async -> Bool {
-        guard NetworkInterceptionGuard.shared.evaluate() else { return false }
-        guard !downloadingIDs.contains(file.id) else { return false }
-        downloadingIDs.insert(file.id)
-        defer { downloadingIDs.remove(file.id) }
-
-        log("single-download: starting download for \(file.title) (\(file.filename))")
-
-        let deadline = Date().addingTimeInterval(30)
-        while store.isBusy && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-
-        let ok = await synchronizePatch(file: file, store: store)
-        if ok {
-            log("single-download: successfully imported \(file.title)")
-            store.reload()
-        } else {
-            log("single-download: failed to import \(file.title)")
-        }
-        return ok
-    }
-
-    func recordSuccessfulImport(_ file: OnlineFileItem, packageID: UUID?) {
-        if let packageID {
-            ServerPatchMetadataStore.associate(file, packageID: packageID)
-        }
-        markServerManaged(file)
-    }
-
-    /// Synchronizes every active server patch for the launch gate.
-    ///
-    /// A package already present in the local library is considered satisfied.
-    /// Otherwise a validated per-server-id cache entry is reused before any
-    /// network request is attempted. Downloads are atomic and, when the API
-    /// supplies sha256, checksum verified before import.
-    func preloadAllPatches(
-        files: [OnlineFileItem],
-        store: PatchProjectStore,
-        progress: @escaping @MainActor (Int, Int, Int, String) -> Void,
-        itemResult: @escaping @MainActor (OnlineFileItem, Bool) -> Void = { _, _ in }
-    ) async -> Bool {
-        // Remove packages no longer present on the server before building the
-        // local lookup index. Otherwise the index can retain a just-deleted
-        // package and incorrectly skip its replacement.
-        let removedMissingPackages = await reconcileMissingServerPackages(manifest: files)
-        if removedMissingPackages {
-            store.reload()
-        }
-        guard !files.isEmpty else { return true }
-
-        let localItems = store.items
-        let localNames = Set(localItems.map { item in
-            var identities = [item.packageURL.deletingPathExtension().lastPathComponent]
-            if let project = item.project {
-                identities.append(project.name)
-            }
-            return identities.map(Self.normalizedLocalIdentity)
-        }.flatMap { $0 })
-        let localPackageIDs = Set(localItems.map {
-            $0.summary.packageID.uuidString.lowercased()
-        })
-        var packageIDByIdentity: [String: String] = [:]
-        for item in localItems {
-            let packageID = item.summary.packageID.uuidString.lowercased()
-            let identities = [
-                item.packageURL.deletingPathExtension().lastPathComponent,
-                item.project?.name ?? ""
-            ].map(Self.normalizedLocalIdentity).filter { !$0.isEmpty }
-            for identity in identities where packageIDByIdentity[identity] == nil {
-                packageIDByIdentity[identity] = packageID
-            }
-        }
-
-        var knownLocalNames = localNames
-        var knownLocalPackageIDs = localPackageIDs
-        localPackageIDByIdentity = packageIDByIdentity
-        hasPreparedLocalIndex = true
-
-        var completed = 0
-        var failed = 0
-
-        for file in files {
-            if Task.isCancelled { return false }
-
-            progress(completed, files.count, failed, file.title)
-
-            let ok: Bool
-            if isAlreadyInstalled(
-                file: file,
-                localNames: knownLocalNames,
-                localPackageIDs: knownLocalPackageIDs
-            ) {
-                log("startup-patch: local package found, skip download – \(file.title)")
-                ok = true
-            } else {
-                ok = await synchronizePatch(file: file, store: store)
-            }
-
-            if ok {
-                completed += 1
-                markServerManaged(file)
-                knownLocalNames.insert(Self.normalizedLocalIdentity(file.title))
-                knownLocalNames.insert(Self.normalizedLocalIdentity(file.filename))
-                if let packageID = resolvedPackageID(for: file) {
-                    knownLocalPackageIDs.insert(packageID)
-                }
-            } else {
-                failed += 1
-            }
-
-            itemResult(file, ok)
-            progress(completed, files.count, failed, file.title)
-        }
-
-        // Launch readiness is an integrity gate: exposing the UI after only
-        // some active server packages were imported would violate the startup
-        // contract and leave patch state ambiguous.
-        return !Task.isCancelled && failed == 0
-    }
-
-    private func reconcileMissingServerPackages(manifest: [OnlineFileItem]) async -> Bool {
-        guard !manifest.isEmpty else { return false }
-        let key = "PatchProjects.serverManagedPackageIDs.v1"
-        let previous = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
-        guard !previous.isEmpty else { return false }
-
-        let current = Set(manifest.compactMap { file in
-            normalizedPackageID(file.packageID)
-                ?? normalizedPackageID(ServerPatchMetadataStore.packageID(for: file))
-        })
-        guard !current.isEmpty else {
-            return false
-        }
-
-        let missing = previous.subtracting(current)
-        guard !missing.isEmpty else {
-            return false
-        }
-
-        let localItems = PatchProjectLibrary.load()
-        var removedAny = false
-        for item in localItems {
-            let packageID = item.summary.packageID.uuidString.lowercased()
-            guard missing.contains(packageID) else { continue }
-
-            do {
-                if let receipt = DevicePatchService.latestAppliedReceipt(projectID: item.id) {
-                    try DevicePatchService.restore(receipt: receipt)
-                }
-                try PatchProjectLibrary.delete(item)
-                removedAny = true
-                log("patch-sync: server source disappeared; local package deleted and patch disabled – \(packageID)")
-            } catch {
-                log("patch-sync: failed to remove missing package \(packageID): \(error.localizedDescription)")
-            }
-        }
-
-        let remaining = previous.subtracting(missing)
-        persistManagedPackageIDs(remaining, key: key)
-        return removedAny
-    }
-
-    private func removeManagedPackage(for file: OnlineFileItem) {
-        guard let packageID = resolvedPackageID(for: file) else { return }
-        guard let item = PatchProjectLibrary.load().first(where: {
-            $0.summary.packageID.uuidString.lowercased() == packageID
-        }) else { return }
-
-        do {
-            if let receipt = DevicePatchService.latestAppliedReceipt(projectID: item.id) {
-                try DevicePatchService.restore(receipt: receipt)
-            }
-            try PatchProjectLibrary.delete(item)
-            log("patch-sync: source not found; local package deleted and patch disabled – \(packageID)")
-        } catch {
-            log("patch-sync: failed to disable missing package \(packageID): \(error.localizedDescription)")
-        }
-    }
-
-    private func markServerManaged(_ file: OnlineFileItem) {
-        guard let packageID = resolvedPackageID(for: file) else { return }
-        if let uuid = UUID(uuidString: packageID) {
-            ServerPatchMetadataStore.associate(file, packageID: uuid)
-        }
-        let key = "PatchProjects.serverManagedPackageIDs.v1"
-        var ids = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
-        ids.insert(packageID)
-        persistManagedPackageIDs(ids, key: key)
-
-        if let checksum = normalizedSHA256(file.sha256) {
-            let checksumKey = "PatchProjects.serverManagedSHA256.v1"
-            var checksums = UserDefaults.standard.dictionary(forKey: checksumKey) as? [String: String] ?? [:]
-            checksums[packageID] = checksum
-            UserDefaults.standard.set(checksums, forKey: checksumKey)
-        }
-    }
-
-    private func resolvedPackageID(for file: OnlineFileItem) -> String? {
-        if let direct = normalizedPackageID(file.packageID)
-            ?? normalizedPackageID(ServerPatchMetadataStore.packageID(for: file)) {
-            return direct
-        }
-
-        let serverIdentities = Set([
-            Self.normalizedLocalIdentity(file.title),
-            Self.normalizedLocalIdentity(
-                URL(fileURLWithPath: file.filename).deletingPathExtension().lastPathComponent
-            )
-        ].filter { !$0.isEmpty })
-
-        if let packageID = serverIdentities.compactMap({ localPackageIDByIdentity[$0] }).first,
-           let uuid = UUID(uuidString: packageID) {
-            ServerPatchMetadataStore.associate(file, packageID: uuid)
-            return packageID
-        }
-
-        guard !hasPreparedLocalIndex,
-              let local = PatchProjectLibrary.load().first(where: { item in
-                  let localIdentities = [
-                      Self.normalizedLocalIdentity(item.packageURL.deletingPathExtension().lastPathComponent),
-                      Self.normalizedLocalIdentity(item.project?.name ?? "")
-                  ]
-                  return localIdentities.contains(where: serverIdentities.contains)
-              }) else {
-            return nil
-        }
-
-        ServerPatchMetadataStore.associate(file, packageID: local.summary.packageID)
-        return local.summary.packageID.uuidString.lowercased()
-    }
-
-    private func persistManagedPackageIDs(_ ids: Set<String>, key: String) {
-        UserDefaults.standard.set(Array(ids).sorted(), forKey: key)
-    }
-
-    private func normalizedPackageID(_ raw: String?) -> String? {
-        guard let raw, let uuid = UUID(uuidString: raw) else { return nil }
-        return uuid.uuidString.lowercased()
-    }
-
-    private func synchronizePatch(
-        file: OnlineFileItem,
-        store: PatchProjectStore
-    ) async -> Bool {
-        if let cached = cachedStartupPackageURL(for: file),
-           validateCachedPackage(cached, expectedSHA256: file.sha256) {
-            log("startup-patch: using local download cache – \(file.title)")
-            return await importLocalPackage(
-                cached,
-                manifest: file,
-                password: file.password,
-                store: store,
-                removeCacheAfterSuccess: true
-            )
-        }
-
-        for attempt in 1...3 {
-            do {
-                let key = UserDefaults.standard.string(forKey: "saved_key") ?? ""
-                let downloads = try await PatchDownloadManager.shared.download(
-                    fileIDs: [file.id],
-                    licenseKey: key
-                )
-                guard let payload = downloads[file.id] else { throw ClientAPIError.downloadFailed }
-                let data = payload.data
-                if let expectedSize = file.size, expectedSize > 0, data.count != expectedSize {
-                    throw OnlinePatchDownloadError.sizeMismatch
-                }
-                if let expected = normalizedSHA256(file.sha256) {
-                    guard sha256(of: data) == expected else {
-                        log("startup-patch: checksum mismatch – \(file.title)")
-                        return false
-                    }
-                }
-                return await importPackageData(
-                    data,
-                    manifest: file,
-                    password: payload.password ?? file.password,
-                    store: store
-                )
-            } catch is CancellationError {
-                return false
-            } catch {
-                log("startup-patch: \(file.title), attempt \(attempt)/3: \(error.localizedDescription)")
-                if attempt < 3 {
-                    try? await Task.sleep(for: .milliseconds(500 * attempt))
-                }
-            }
-        }
-        return false
-    }
-
-    private func importPackageData(
-        _ data: Data,
-        manifest file: OnlineFileItem,
-        password: String?,
-        store: PatchProjectStore
-    ) async -> Bool {
-        let packageID = try? PatchPackageCodec.inspect(data).packageID
-        if let packageID { ServerPatchMetadataStore.associate(file, packageID: packageID) }
-        let ok = await store.importPackageAndWait(data: data, password: password, timeout: 45)
-        if ok, let packageID {
-            ServerPatchMetadataStore.associate(file, packageID: packageID)
-            markServerManaged(file)
-        }
-        return ok
-    }
-
-    private func importLocalPackage(
-        _ packageURL: URL,
-        manifest file: OnlineFileItem,
-        password: String?,
-        store: PatchProjectStore,
-        removeCacheAfterSuccess: Bool
-    ) async -> Bool {
-        guard isSafeRegularFile(packageURL) else { return false }
-        guard let data = try? Data(contentsOf: packageURL, options: .mappedIfSafe) else {
-            return false
-        }
-        let packageID = try? PatchPackageCodec.inspect(data).packageID
-        if let packageID {
-            ServerPatchMetadataStore.associate(file, packageID: packageID)
-        }
-        let ok = await store.importPackageAndWait(
-            data: data,
-            password: password,
-            timeout: 45
-        )
-
-        if ok, let packageID {
-            ServerPatchMetadataStore.associate(file, packageID: packageID)
-            markServerManaged(file)
-        }
-
-        if ok && removeCacheAfterSuccess {
-            try? FileManager.default.removeItem(at: packageURL)
-        }
-        return ok
-    }
-
-    private func isAlreadyInstalled(
-        file: OnlineFileItem,
-        localNames: Set<String>,
-        localPackageIDs: Set<String>
-    ) -> Bool {
-        if let packageID = resolvedPackageID(for: file),
-           localPackageIDs.contains(packageID) {
-            guard let expectedChecksum = normalizedSHA256(file.sha256) else {
-                return true
-            }
-            let checksumKey = "PatchProjects.serverManagedSHA256.v1"
-            let checksums = UserDefaults.standard.dictionary(forKey: checksumKey) as? [String: String] ?? [:]
-            // An older app may have installed this package without persisting
-            // its fingerprint. Treat that state as unknown and download once;
-            // accepting it would incorrectly mark an outdated local package as
-            // identical to the newest server revision.
-            guard let installedChecksum = checksums[packageID] else { return false }
-            return installedChecksum == expectedChecksum
-        }
-
-        let filename = normalizedPackageFilename(file.filename, fallbackURL: file.url)
-        if localNames.contains(Self.normalizedLocalIdentity(filename)) {
-            return true
-        }
-
-        let titleIdentity = Self.normalizedLocalIdentity(file.title)
-        return !titleIdentity.isEmpty && localNames.contains(titleIdentity)
-    }
-
-    private nonisolated static func normalizedLocalIdentity(_ raw: String) -> String {
-        String(
-            raw.unicodeScalars
-                .filter { CharacterSet.alphanumerics.contains($0) }
-                .map { Character($0) }
-        ).lowercased()
-    }
-
-    private func normalizedPackageFilename(_ raw: String, fallbackURL: String) -> String {
-        let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = candidate.isEmpty
-            ? (URL(string: fallbackURL)?.lastPathComponent ?? "Patch")
-            : candidate
-        return base.lowercased().hasSuffix(".3105") ? base : "\(base).3105"
-    }
-
-    private func startupCacheDirectory() -> URL {
-        FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        )[0].appendingPathComponent("StartupPatchCache.v1", isDirectory: true)
-    }
-
-    private func startupCacheURL(for file: OnlineFileItem) -> URL {
-        let digest = SHA256.hash(data: Data(file.id.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return startupCacheDirectory().appendingPathComponent("\(digest).3105")
-    }
-
-    private func cachedStartupPackageURL(for file: OnlineFileItem) -> URL? {
-        let url = startupCacheURL(for: file)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    private func validateCachedPackage(_ url: URL, expectedSHA256: String?) -> Bool {
-        guard isSafeRegularFile(url) else { return false }
-        guard let expected = normalizedSHA256(expectedSHA256) else { return true }
-        return (try? sha256(of: url)) == expected
-    }
-
-    private func normalizedSHA256(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard value.count == 64,
-              value.unicodeScalars.allSatisfy({ $0.properties.isASCIIHexDigit }) else {
-            return nil
-        }
-        return value
-    }
-
-    private func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 * 1_024 * 1_024), !chunk.isEmpty {
-            if Task.isCancelled { throw CancellationError() }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    private func sha256(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private func isSafeRegularFile(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [
-            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey
-        ]) else { return false }
-        return values.isRegularFile == true &&
-               values.isSymbolicLink != true &&
-               (values.fileSize ?? 0) > 0
-    }
-
-    private func atomicReplace(source: URL, destination: URL) throws {
-        let fm = FileManager.default
-        let staging = destination.deletingLastPathComponent()
-            .appendingPathComponent(".staging-\(UUID().uuidString)")
-        defer { try? fm.removeItem(at: staging) }
-
-        try fm.copyItem(at: source, to: staging)
-        if fm.fileExists(atPath: destination.path) {
-            try fm.removeItem(at: destination)
-        }
-        try fm.moveItem(at: staging, to: destination)
-    }
-
-    private func waitUntilImportFinishes(
-        store: PatchProjectStore,
-        timeout: TimeInterval
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-
-        while Date() < deadline {
-            if !store.isBusy {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-
-        return !store.isBusy
-    }
-}
-
-// MARK: - Download All Patches state
-
-/// Tracks the per-file progress of a batch download session.
-struct PatchDownloadProgress: Identifiable {
-    let id: String            // mirrors OnlineFileItem.id
-    let title: String
-    var fraction: Double      // 0.0 … 1.0
-    var status: DownloadStatus
-
-    enum DownloadStatus {
-        case pending, downloading, importing, done, failed(String)
-    }
-}
-
-private enum OnlinePatchDownloadError: LocalizedError {
-    case invalidURL
-    case insecureURL
-    case badResponse
-    case sizeMismatch
-    case checksumMismatch
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidURL: return "URL patch không hợp lệ"
-        case .insecureURL: return "URL patch phải dùng HTTPS"
-        case .badResponse: return "Server trả về phản hồi không hợp lệ"
-        case .sizeMismatch: return "Kích thước file không khớp manifest"
-        case .checksumMismatch: return "Checksum SHA-256 không khớp"
-        }
-    }
-}
-
-// MARK: - Download All Sheet
-
-struct OnlineFilesSheetView: View {
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var fetcher = OnlineFileFetcher()
-    @ObservedObject var store: PatchProjectStore
-
-    // Single-file state (existing behaviour)
-    @State private var downloadingFileID: String?
-    @State private var showSuccessToast = false
-
-    // Batch download state (Feature 1)
-    @State private var batchProgresses: [PatchDownloadProgress] = []
-    @State private var isBatchRunning = false
-    @State private var batchDoneCount = 0
-    @State private var batchErrorCount = 0
-    @State private var showBatchSummary = false
-
-    // Auto-start: chỉ kích hoạt 1 lần ngay sau khi fetch xong
-    @State private var autoStarted = false
-
-    private var allDone: Bool { batchProgresses.allSatisfy { if case .done = $0.status { return true }; return false } }
-    private var isSingleBusy: Bool { downloadingFileID != nil }
-
-    var body: some View {
-        NavigationStack {
-            ZStack(alignment: .top) {
-                Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea()
-                GridBackgroundView(spacing: 25, lineColor: Color.cyan.opacity(0.05)).ignoresSafeArea()
-
-                VStack(spacing: 0) {
-                    if fetcher.isLoading {
-                        Spacer()
-                        VStack(spacing: 20) {
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .tint(.cyan)
-                                .scaleEffect(1.5)
-                            Text("Đang đồng bộ máy chủ...")
-                                .font(.headline)
-                                .foregroundColor(.cyan)
-                        }
-                        Spacer()
-                    } else if fetcher.onlineFiles.isEmpty {
-                        Spacer()
-                        VStack(spacing: 12) {
-                            Image(systemName: "cloud.slash")
-                                .font(.system(size: 45))
-                                .foregroundColor(.gray)
-                            Text("Không có bản Patch nào trên Server")
-                                .foregroundColor(.gray)
-                        }
-                        Spacer()
-                    } else {
-                        // ── Download All button ──────────────────────────────
-                        downloadAllButton
-                            .padding(.horizontal, 16)
-                            .padding(.top, 12)
-
-                        // ── Batch progress list ──────────────────────────────
-                        if isBatchRunning || !batchProgresses.isEmpty {
-                            batchProgressSection
-                                .padding(.horizontal, 16)
-                                .padding(.top, 8)
-                        }
-
-                        // ── Individual file cards ───────────────────────────
-                        ScrollView {
-                            LazyVStack(spacing: 16) {
-                                ForEach(fetcher.onlineFiles) { file in
-                                    onlineItemCardView(file)
-                                }
-                            }
-                            .padding(16)
-                            .padding(.top, showSuccessToast ? 60 : 10)
-                        }
-                    }
-                }
-
-                if showSuccessToast {
-                    successToastView
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .top).combined(with: .opacity),
-                            removal: .opacity
-                        ))
-                        .zIndex(1)
-                }
-            }
-            .navigationTitle("Download File")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 24))
-                            .foregroundColor(Color.gray.opacity(0.7))
-                    }
-                }
-            }
-            .task {
-                await fetcher.fetchServerFiles()
-                // REQ 1: Auto-start handled by AutoPatchEngine (banner in top-right).
-                // OnlineFilesSheetView is now only opened manually; batch auto-run removed here.
-            }
-            .alert("Tải Về Hoàn Tất", isPresented: $showBatchSummary) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Đã tải \(batchDoneCount) patch thành công" +
-                     (batchErrorCount > 0 ? ", \(batchErrorCount) thất bại." : "."))
-            }
-        }
-    }
-
-    // MARK: Download All Button
-
-    private var downloadAllButton: some View {
-        Button {
-            guard !isBatchRunning, !isSingleBusy else { return }
-            startBatchDownload()
-        } label: {
-            HStack(spacing: 10) {
-                if isBatchRunning {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
-                        .scaleEffect(0.85)
-                } else {
-                    Image(systemName: "arrow.down.to.line.circle.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                }
-                Text(isBatchRunning ? "Đang Tải Xuống…" : "Download All Patches")
-                    .font(.system(size: 15, weight: .bold))
-            }
-            .foregroundColor(isBatchRunning ? .white.opacity(0.7) : .white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(
-                LinearGradient(
-                    colors: isBatchRunning
-                        ? [Color.gray.opacity(0.4), Color.gray.opacity(0.3)]
-                        : [Color.cyan.opacity(0.75), Color(red: 0.08, green: 0.45, blue: 0.75)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.clear, lineWidth: 0)
-            )
-        }
-        .disabled(isBatchRunning || isSingleBusy || fetcher.onlineFiles.isEmpty)
-        .animation(.easeInOut(duration: 0.2), value: isBatchRunning)
-    }
-
-    // MARK: Batch Progress Section
-
-    @ViewBuilder
-    private var batchProgressSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Tiến Trình Tải Xuống")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.gray)
-
-            ForEach(batchProgresses) { progress in
-                batchProgressRow(progress)
-            }
-        }
-        .padding(12)
-        .background(Color(red: 0.10, green: 0.12, blue: 0.18).opacity(0.85))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.clear, lineWidth: 0)
-        )
-    }
-
-    @ViewBuilder
-    private func batchProgressRow(_ p: PatchDownloadProgress) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(p.title)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                Spacer()
-                batchStatusLabel(p.status)
-            }
-            ProgressView(value: p.fraction)
-                .progressViewStyle(.linear)
-                .tint(batchTint(p.status))
-                .animation(.easeInOut(duration: 0.15), value: p.fraction)
-        }
-    }
-
-    private func batchStatusLabel(_ status: PatchDownloadProgress.DownloadStatus) -> some View {
-        Group {
-            switch status {
-            case .pending:
-                Text("Chờ").font(.caption2).foregroundColor(.gray)
-            case .downloading:
-                Text("Đang tải").font(.caption2).foregroundColor(.cyan)
-            case .importing:
-                Text("Đang nhập").font(.caption2).foregroundColor(.yellow)
-            case .done:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption2)
-                    .foregroundColor(.green)
-            case .failed(let msg):
-                Text(msg)
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func batchTint(_ status: PatchDownloadProgress.DownloadStatus) -> Color {
-        switch status {
-        case .pending: return .gray
-        case .downloading: return .cyan
-        case .importing: return .yellow
-        case .done: return .green
-        case .failed: return .red
-        }
-    }
-
-    // MARK: Batch Download Logic
-
-    private func startBatchDownload() {
-        let files = fetcher.onlineFiles
-        guard !files.isEmpty else { return }
-        isBatchRunning = true
-        batchDoneCount = 0
-        batchErrorCount = 0
-        batchProgresses = files.map {
-            PatchDownloadProgress(id: $0.id, title: $0.title, fraction: 0, status: .pending)
-        }
-
-        Task(priority: .userInitiated) {
-            do {
-                for file in files {
-                    updateBatch(id: file.id, fraction: 0.05, status: .downloading)
-                }
-                let key = UserDefaults.standard.string(forKey: "saved_key") ?? ""
-                // Every file receives its own one-time JWT. Network transfers run
-                // concurrently in memory; imports remain serialized because the
-                // PatchProjectStore transaction intentionally accepts one writer.
-                let payloads = try await PatchDownloadManager.shared.download(
-                    fileIDs: files.map(\.id),
-                    licenseKey: key
-                )
-                for file in files {
-                    if Task.isCancelled { break }
-                    guard let payload = payloads[file.id] else {
-                        updateBatch(id: file.id, fraction: 0, status: .failed("Thiếu dữ liệu tải về"))
-                        batchErrorCount += 1
-                        continue
-                    }
-                    let data = payload.data
-                    updateBatch(id: file.id, fraction: 0.65, status: .importing)
-                    let imported = await store.importPackageAndWait(
-                        data: data,
-                        password: payload.password ?? file.password
-                    )
-                    guard imported else {
-                        updateBatch(id: file.id, fraction: 0, status: .failed("Import thất bại"))
-                        batchErrorCount += 1
-                        continue
-                    }
-                    let packageID = try? PatchPackageCodec.inspect(data).packageID
-                    fetcher.recordSuccessfulImport(file, packageID: packageID)
-                    updateBatch(id: file.id, fraction: 1, status: .done)
-                    batchDoneCount += 1
-                }
-            } catch {
-                for file in files {
-                    if let progress = batchProgresses.first(where: { $0.id == file.id }),
-                       case .done = progress.status { continue }
-                    updateBatch(id: file.id, fraction: 0, status: .failed(error.localizedDescription))
-                }
-                batchErrorCount = files.count - batchDoneCount
-            }
-            isBatchRunning = false
-            showBatchSummary = true
-        }
-    }
-
-    @MainActor
-    private func updateBatch(id: String, fraction: Double, status: PatchDownloadProgress.DownloadStatus) {
-        guard let idx = batchProgresses.firstIndex(where: { $0.id == id }) else { return }
-        batchProgresses[idx].fraction = fraction
-        batchProgresses[idx].status = status
-    }
-
-    // MARK: Individual card (unchanged appearance, single download)
-
-    private var successToastView: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 26))
-                .foregroundColor(.green)
-                .background(Circle().fill(Color.white).frame(width: 14, height: 14))
-            Text("Đã Tải File Xuống Và Patch Thành Công")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundColor(.white)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 9)
-        .background(Color(red: 0.08, green: 0.15, blue: 0.1).opacity(0.95))
-        .cornerRadius(30)
-        .overlay(RoundedRectangle(cornerRadius: 30).stroke(Color.clear, lineWidth: 0))
-        .shadow(color: Color.green.opacity(0.4), radius: 15, x: 0, y: 5)
-        .padding(.top, 16)
-    }
-
-    @ViewBuilder
-    private func onlineItemCardView(_ file: OnlineFileItem) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: "cloud.fill")
-                .font(.system(size: 24))
-                .foregroundColor(.cyan)
-                .frame(width: 44, height: 44)
-                .background(Color.cyan.opacity(0.15))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(file.title)
-                    .font(.body.weight(.semibold))
-                    .foregroundColor(.white)
-                Text(file.filename)
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
-                downloadAndImport(file: file)
-            } label: {
-                if downloadingFileID == file.id {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.cyan)
-                        .padding(8)
-                } else {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundColor(.cyan)
-                        .background(Circle().fill(Color.black))
-                }
-            }
-            .disabled(downloadingFileID != nil || isBatchRunning)
-        }
-        .padding(16)
-        .background(Color(red: 0.10, green: 0.14, blue: 0.20).opacity(0.8))
-        .cornerRadius(20)
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(Color.clear, lineWidth: 0)
-        )
-    }
-
-    // Existing single-file download (unchanged logic, migrated to async/await)
-    private func downloadAndImport(file: OnlineFileItem) {
-        downloadingFileID = file.id
-
-        Task(priority: .userInitiated) {
-            defer { downloadingFileID = nil }
-            do {
-                let key = UserDefaults.standard.string(forKey: "saved_key") ?? ""
-                let payloads = try await PatchDownloadManager.shared.download(
-                    fileIDs: [file.id],
-                    licenseKey: key
-                )
-                guard let payload = payloads[file.id] else { throw ClientAPIError.downloadFailed }
-                let data = payload.data
-                let imported = await store.importPackageAndWait(
-                    data: data,
-                    password: payload.password ?? file.password
-                )
-                guard imported else {
-                    throw PatchPackageError.invalidPasswordOrCorruptedPackage
-                }
-                let packageID = try? PatchPackageCodec.inspect(data).packageID
-                fetcher.recordSuccessfulImport(file, packageID: packageID)
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.7)) { showSuccessToast = true }
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                withAnimation(.easeOut(duration: 0.5)) { showSuccessToast = false }
-            } catch {
-                log("single-download: failed \(file.filename) – \(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func verifyDownloadedPatch(at url: URL, manifest file: OnlineFileItem) throws {
-        if let expectedSize = file.size, expectedSize > 0 {
-            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values.isRegularFile == true, values.fileSize == expectedSize else {
-                throw OnlinePatchDownloadError.sizeMismatch
-            }
-        }
-
-        guard let rawChecksum = file.sha256 else { return }
-        let expected = rawChecksum.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard expected.count == 64,
-              expected.unicodeScalars.allSatisfy({ $0.properties.isASCIIHexDigit }) else {
-            throw OnlinePatchDownloadError.checksumMismatch
-        }
-
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 * 1_024 * 1_024), !chunk.isEmpty {
-            if Task.isCancelled { throw CancellationError() }
-            hasher.update(data: chunk)
-        }
-        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        guard actual == expected else {
-            throw OnlinePatchDownloadError.checksumMismatch
-        }
-    }
-}
-
 // MARK: - Main Patch Projects View
 
 struct PatchProjectsView: View {
     @StateObject private var store = PatchProjectStore()
     @ObservedObject private var appearance = AppearanceSettings.shared
     @StateObject private var patchState = PatchToggleStore()
-    @ObservedObject private var fetcher = OnlineFileFetcher.shared
 
-    /// Nhóm các patch theo game/ứng dụng (hiển thị cả patch trên server và đã tải)
+    /// Nhóm các patch theo game/ứng dụng từ các gói có sẵn trong IPA và thư viện cục bộ
     private var groups: [PatchAppGroup] {
-        PatchAppGrouping.makeGroups(from: store.items, onlineFiles: fetcher.onlineFiles)
+        PatchAppGrouping.makeGroups(from: store.items)
     }
 
     var body: some View {
@@ -1398,11 +66,7 @@ struct PatchProjectsView: View {
                 )
             }
             .refreshable {
-                await fetcher.fetchServerFiles(force: true)
                 store.reload()
-            }
-            .task {
-                await fetcher.fetchServerFiles()
             }
         }
     }
@@ -1415,7 +79,7 @@ struct PatchProjectsView: View {
             Text("Chưa có chức năng")
                 .font(.system(size: 18, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
-            Text("Các nhóm FFM, FFTH, CAPCUT, PUBG và LIÊN QUÂN đã được chuẩn bị sẵn.")
+            Text("Các nhóm FFTH, FFVN, FFM, CAPCUT, PUBG và LIÊN QUÂN đã được chuẩn bị sẵn.")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
@@ -1861,73 +525,23 @@ struct PatchEntry: Identifiable, Hashable {
     let id: String
     let title: String
     let patchType: PatchType
-    let isInstalled: Bool
-    let installedItem: PatchLibraryItem?
-    let cloudFile: OnlineFileItem?
-    let formattedSize: String?
+    let installedItem: PatchLibraryItem
 
-    private static let byteFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.allowedUnits = [.useKB, .useMB]
-        f.countStyle = .file
-        return f
-    }()
-
-    static func installed(item: PatchLibraryItem, file: OnlineFileItem?) -> PatchEntry {
-        let title: String = {
-            if let file, !file.title.isEmpty { return file.title }
-            return PatchAppGrouping.patchDisplayTitle(for: item)
-        }()
-        let type: PatchType = {
-            if let file, let cat = PatchType.serverCategory(file.category) {
-                return cat
-            }
-            return PatchAppGrouping.patchType(for: item)
-        }()
-        let sizeString: String? = {
-            guard let size = file?.size, size > 0 else { return nil }
-            return byteFormatter.string(fromByteCount: Int64(size))
-        }()
-        return PatchEntry(
+    static func installed(item: PatchLibraryItem) -> PatchEntry {
+        PatchEntry(
             id: item.id.uuidString,
-            title: title,
-            patchType: type,
-            isInstalled: true,
-            installedItem: item,
-            cloudFile: file,
-            formattedSize: sizeString
-        )
-    }
-
-    static func cloud(file: OnlineFileItem) -> PatchEntry {
-        let type: PatchType = {
-            if let cat = PatchType.serverCategory(file.category) {
-                return cat
-            }
-            return PatchType.classify(file.title)
-        }()
-        let sizeString: String? = {
-            guard let size = file.size, size > 0 else { return nil }
-            return byteFormatter.string(fromByteCount: Int64(size))
-        }()
-        return PatchEntry(
-            id: "cloud_\(file.id)",
-            title: file.title,
-            patchType: type,
-            isInstalled: false,
-            installedItem: nil,
-            cloudFile: file,
-            formattedSize: sizeString
+            title: PatchAppGrouping.patchDisplayTitle(for: item),
+            patchType: PatchAppGrouping.patchType(for: item),
+            installedItem: item
         )
     }
 
     static func == (lhs: PatchEntry, rhs: PatchEntry) -> Bool {
-        lhs.id == rhs.id && lhs.isInstalled == rhs.isInstalled
+        lhs.id == rhs.id && lhs.installedItem == rhs.installedItem
     }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
-        hasher.combine(isInstalled)
     }
 }
 
@@ -1939,24 +553,23 @@ struct PatchAppGroup: Identifiable, Hashable {
     let kind: PatchAppKind
 
     var items: [PatchLibraryItem] {
-        entries.compactMap { $0.installedItem }
+        entries.map { $0.installedItem }
     }
 
     var packageNames: [String] {
         items.map { $0.packageURL.lastPathComponent }
     }
 
-    /// Free Fire categories come from the website manifest. Imported packages
-    /// without server metadata retain name-based classification as a fallback.
+    /// Free Fire categories follow BundledPatchCatalog and name-based classification.
     func entries(for type: PatchType) -> [PatchEntry] {
-        guard kind == .ffm || kind == .ffth else { return [] }
+        guard kind == .ffm || kind == .ffth || kind == .ffvn else { return [] }
         return entries.filter {
             $0.patchType == type
         }
     }
 
     func items(for type: PatchType) -> [PatchLibraryItem] {
-        entries(for: type).compactMap { $0.installedItem }
+        entries(for: type).map { $0.installedItem }
     }
 
     var primaryBundleID: String? { bundleIdentifiers.first }
@@ -1973,6 +586,7 @@ struct PatchAppGroup: Identifiable, Hashable {
 enum PatchAppKind: String, CaseIterable {
     case ffm
     case ffth
+    case ffvn
     case capcut
     case pubg
     case lienQuan
@@ -1983,6 +597,7 @@ enum PatchAppKind: String, CaseIterable {
         switch self {
         case .ffm: return "FREE FIRE MAX"
         case .ffth: return "FREE FIRE THƯỜNG"
+        case .ffvn: return "FREE FIRE VN"
         case .capcut: return "CAPCUT"
         case .pubg: return "PUBG"
         case .lienQuan: return "LIÊN QUÂN"
@@ -1995,6 +610,7 @@ enum PatchAppKind: String, CaseIterable {
         switch self {
         case .ffm: return "com.dts.freefiremax"
         case .ffth: return "com.dts.freefireth"
+        case .ffvn: return "com.garena.ffvn"
         case .capcut: return "com.lemon.lvoverseas"
         case .pubg: return "com.tencent.ig"
         case .lienQuan: return "com.garena.game.kgvn"
@@ -2008,6 +624,7 @@ enum PatchAppKind: String, CaseIterable {
 enum PatchAppGrouping {
     private static let predefined: [(kind: PatchAppKind, name: String)] = [
         (.ffth, "FREE FIRE THƯỜNG"),
+        (.ffvn, "FREE FIRE VN"),
         (.ffm, "FREE FIRE MAX"),
         (.capcut, "CAPCUT"),
         (.pubg, "PUBG"),
@@ -2016,16 +633,13 @@ enum PatchAppGrouping {
     ]
 
     @MainActor private static var cachedItems: [PatchLibraryItem] = []
-    @MainActor private static var cachedOnlineFiles: [OnlineFileItem] = []
     @MainActor private static var cachedGroups: [PatchAppGroup] = []
 
     @MainActor
     static func makeGroups(
-        from items: [PatchLibraryItem],
-        onlineFiles: [OnlineFileItem]? = nil
+        from items: [PatchLibraryItem]
     ) -> [PatchAppGroup] {
-        let activeFiles = onlineFiles ?? OnlineFileFetcher.shared.onlineFiles
-        if !cachedGroups.isEmpty && cachedItems == items && cachedOnlineFiles == activeFiles {
+        if !cachedGroups.isEmpty && cachedItems == items {
             return cachedGroups
         }
         var buckets: [String: [PatchEntry]] = [:]
@@ -2044,59 +658,11 @@ enum PatchAppGrouping {
             }
         }
 
-        // Build index of local items for correlation
-        var localByPackageID: [String: PatchLibraryItem] = [:]
-        var localByIdentity: [String: PatchLibraryItem] = [:]
-        for item in items {
-            let pkgID = item.summary.packageID.uuidString.lowercased()
-            localByPackageID[pkgID] = item
-
-            let fileIdent = normalizedCompact(item.packageURL.deletingPathExtension().lastPathComponent)
-            if !fileIdent.isEmpty { localByIdentity[fileIdent] = item }
-            if let projName = item.project?.name {
-                let projIdent = normalizedCompact(projName)
-                if !projIdent.isEmpty { localByIdentity[projIdent] = item }
-            }
-        }
-
-        var matchedLocalIDs = Set<UUID>()
         var resolvedEntries: [(kinds: [PatchAppKind], entry: PatchEntry)] = []
-
-        // Process online files first so metadata and categorization from server are prioritized
-        for file in activeFiles {
-            var matchedItem: PatchLibraryItem?
-            if let rawPkg = file.packageID, let uuid = UUID(uuidString: rawPkg) {
-                matchedItem = localByPackageID[uuid.uuidString.lowercased()]
-            }
-            if matchedItem == nil, let storedPkg = ServerPatchMetadataStore.packageID(for: file) {
-                matchedItem = localByPackageID[storedPkg.lowercased()]
-            }
-            if matchedItem == nil {
-                let fileIdent = normalizedCompact(URL(fileURLWithPath: file.filename).deletingPathExtension().lastPathComponent)
-                matchedItem = localByIdentity[fileIdent]
-            }
-            if matchedItem == nil {
-                let titleIdent = normalizedCompact(file.title)
-                matchedItem = localByIdentity[titleIdent]
-            }
-
-            let entry: PatchEntry
-            if let matched = matchedItem {
-                matchedLocalIDs.insert(matched.id)
-                entry = .installed(item: matched, file: file)
-            } else {
-                entry = .cloud(file: file)
-            }
-
-            let fileKinds = kindsForFile(file)
-            resolvedEntries.append((fileKinds, entry))
-        }
-
-        // Process remaining local items (manual imports or offline)
-        for item in items where !matchedLocalIDs.contains(item.id) {
+        for item in items {
             let raw = classificationName(for: item)
             let itemKinds = targetKinds(for: item, fallbackName: raw).filter { $0 != .other }
-            let entry = PatchEntry.installed(item: item, file: nil)
+            let entry = PatchEntry.installed(item: item)
             resolvedEntries.append((itemKinds.isEmpty ? [.other] : itemKinds, entry))
         }
 
@@ -2119,11 +685,9 @@ enum PatchAppGrouping {
                     }
                 }
 
-                if let localItem = entry.installedItem {
-                    for bundleID in localItem.project?.allBundleIdentifiers ?? [] where !bundleID.isEmpty {
-                        if !(bundles[groupKey] ?? []).contains(bundleID) {
-                            bundles[groupKey, default: []].append(bundleID)
-                        }
+                for bundleID in entry.installedItem.project?.allBundleIdentifiers ?? [] where !bundleID.isEmpty {
+                    if !(bundles[groupKey] ?? []).contains(bundleID) {
+                        bundles[groupKey, default: []].append(bundleID)
                     }
                 }
             }
@@ -2144,7 +708,7 @@ enum PatchAppGrouping {
             )
         }
         .sorted { (lhs: PatchAppGroup, rhs: PatchAppGroup) -> Bool in
-            let order: [PatchAppKind] = [.ffth, .ffm, .capcut, .pubg, .lienQuan, .locket, .other]
+            let order: [PatchAppKind] = [.ffth, .ffvn, .ffm, .capcut, .pubg, .lienQuan, .locket, .other]
             let li = order.firstIndex(of: lhs.kind) ?? order.count
             let ri = order.firstIndex(of: rhs.kind) ?? order.count
             if li != ri { return li < ri }
@@ -2152,29 +716,8 @@ enum PatchAppGrouping {
         }
 
         cachedItems = items
-        cachedOnlineFiles = activeFiles
         cachedGroups = result
         return result
-    }
-
-    private static func kindsForFile(_ file: OnlineFileItem) -> [PatchAppKind] {
-        if let game = file.game?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            switch game {
-            case "ff": return [.ffth]
-            case "ffm": return [.ffm]
-            case "all": return [.ffth, .ffm]
-            case "capcut": return [.capcut]
-            case "pubg": return [.pubg]
-            case "lienquan": return [.lienQuan]
-            case "locket": return [.locket]
-            default: break
-            }
-        }
-        let fallbackKind = classifyKind(file.title + " " + file.filename)
-        if fallbackKind != .other {
-            return [fallbackKind]
-        }
-        return [.ffth, .ffm]
     }
 
     nonisolated static func classificationName(for item: PatchLibraryItem) -> String {
@@ -2184,13 +727,16 @@ enum PatchAppGrouping {
     }
 
     nonisolated static func patchDisplayTitle(for item: PatchLibraryItem) -> String {
-        ServerPatchMetadataStore.displayTitle(for: item)
+        if let projectName = item.project?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+           !projectName.isEmpty {
+            return projectName
+        }
+        return item.packageURL.deletingPathExtension().lastPathComponent
     }
 
     nonisolated static func patchType(for item: PatchLibraryItem) -> PatchType {
-        if let metadata = ServerPatchMetadataStore.record(for: item),
-           let type = PatchType.serverCategory(metadata.category) {
-            return type
+        if let bundled = BundledPatchCatalog.metadata(for: item.summary.packageID) {
+            return bundled.type
         }
         return PatchType.classify(classificationName(for: item))
     }
@@ -2199,16 +745,18 @@ enum PatchAppGrouping {
         for item: PatchLibraryItem,
         fallbackName: String
     ) -> [PatchAppKind] {
-        if let game = ServerPatchMetadataStore.record(for: item)?.game.lowercased() {
-            switch game {
-            case "ff": return [.ffth]
-            case "ffm": return [.ffm]
-            case "all": return [.ffth, .ffm]
-            case "capcut": return [.capcut]
-            case "pubg": return [.pubg]
-            case "lienquan": return [.lienQuan]
-            case "locket": return [.locket]
-            default: break
+        if let bundled = BundledPatchCatalog.metadata(for: item.summary.packageID) {
+            switch bundled.game {
+            case .ffth: return [.ffth]
+            case .ffvn: return [.ffvn]
+            case .ffm: return [.ffm]
+            }
+        }
+        if let bundleIDs = item.project?.allBundleIdentifiers {
+            let matched = bundleIDs.compactMap(kindForBundleID)
+            if !matched.isEmpty {
+                var seen = Set<PatchAppKind>()
+                return matched.filter { seen.insert($0).inserted }
             }
         }
         let fallbackKind = classifyKind(fallbackName)
@@ -2218,12 +766,28 @@ enum PatchAppGrouping {
         return [.ffth, .ffm]
     }
 
+    private static func kindForBundleID(_ bundleID: String) -> PatchAppKind? {
+        switch bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "com.dts.freefireth": return .ffth
+        case "com.garena.ffvn": return .ffvn
+        case "com.dts.freefiremax": return .ffm
+        case "com.lemon.lvoverseas": return .capcut
+        case "com.tencent.ig": return .pubg
+        case "com.garena.game.kgvn": return .lienQuan
+        case "com.locket.locket": return .locket
+        default: return nil
+        }
+    }
+
     private static func classifyKind(_ raw: String) -> PatchAppKind {
         let compact = normalizedCompact(raw)
 
-        // FF and FFM are intentionally checked separately and never merged.
+        // FF, FFVN, and FFM are intentionally checked separately and never merged.
         if containsToken(compact, token: "freefiremax") || containsToken(compact, token: "ffm") {
             return .ffm
+        }
+        if containsToken(compact, token: "ffvn") || containsToken(compact, token: "garenaffvn") {
+            return .ffvn
         }
         if containsToken(compact, token: "ffth") || containsToken(compact, token: "freefire") {
             return .ffth
@@ -2258,6 +822,7 @@ enum PatchAppGrouping {
         switch classifyKind(raw) {
         case .ffm: return "FREE FIRE MAX"
         case .ffth: return "FREE FIRE THƯỜNG"
+        case .ffvn: return "FREE FIRE VN"
         case .capcut: return "CAPCUT"
         case .pubg: return "PUBG"
         case .lienQuan: return "LIÊN QUÂN"
@@ -2341,7 +906,7 @@ private struct PatchAppCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
 
-            if group.kind == .ffm || group.kind == .ffth {
+            if group.kind == .ffm || group.kind == .ffth || group.kind == .ffvn {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(PatchType.allCases.filter { !group.entries(for: $0).isEmpty }) { type in
@@ -2422,7 +987,7 @@ private struct InstalledAppIconView: View {
         guard let bundleID else { return nil }
 
         switch bundleID {
-        case "com.dts.freefireth":
+        case "com.dts.freefireth", "com.garena.ffvn":
             return URL(string: "https://i.ibb.co/27CQSgHV/IMG-8638.png")
         case "com.dts.freefiremax":
             return URL(string: "https://i.ibb.co/jZMDVKPs/IMG-8637.png")
@@ -2463,7 +1028,7 @@ private struct InstalledAppIconView: View {
     private var cachedIconURL: URL? {
         guard let bundleID else { return nil }
         switch bundleID {
-        case "com.dts.freefireth": return AssetPreloadService.cachedURL(key: "icon.ffth")
+        case "com.dts.freefireth", "com.garena.ffvn": return AssetPreloadService.cachedURL(key: "icon.ffth")
         case "com.dts.freefiremax": return AssetPreloadService.cachedURL(key: "icon.ffm")
         case "com.lemon.lvoverseas": return AssetPreloadService.cachedURL(key: "icon.capcut")
         case "com.tencent.ig": return AssetPreloadService.cachedURL(key: "icon.pubg")
@@ -2515,7 +1080,6 @@ private struct PatchAppDetailView: View {
     @ObservedObject var appearance: AppearanceSettings
     @ObservedObject var patchState: PatchToggleStore
     @ObservedObject var store: PatchProjectStore
-    @ObservedObject private var fetcher = OnlineFileFetcher.shared
     @ObservedObject private var functionSettings = PatchFunctionSettings.shared
     @Environment(\.appLanguage) private var language
     @State private var selectedType: PatchType = .aim
@@ -2523,7 +1087,7 @@ private struct PatchAppDetailView: View {
     @State private var infoTopic: PatchInfoTopic?
 
     private var activeGroup: PatchAppGroup {
-        PatchAppGrouping.makeGroups(from: store.items, onlineFiles: fetcher.onlineFiles)
+        PatchAppGrouping.makeGroups(from: store.items)
             .first(where: { $0.id == group.id }) ?? group
     }
 
@@ -2531,7 +1095,7 @@ private struct PatchAppDetailView: View {
     /// Other applications intentionally expose their patches directly so they
     /// do not inherit the Free Fire category UI.
     private var usesFunctionChannels: Bool {
-        activeGroup.kind == .ffm || activeGroup.kind == .ffth
+        activeGroup.kind == .ffm || activeGroup.kind == .ffth || activeGroup.kind == .ffvn
     }
 
     private var selectedEntries: [PatchEntry] {
@@ -2822,11 +1386,7 @@ private struct PatchAppDetailView: View {
                     .padding(.vertical, 20)
             } else {
                 ForEach(selectedEntries) { entry in
-                    if entry.isInstalled, let item = entry.installedItem {
-                        patchRequirementRow(item, entry: entry)
-                    } else if let file = entry.cloudFile {
-                        cloudPatchRow(file, entry: entry)
-                    }
+                    patchRequirementRow(entry.installedItem, entry: entry)
                 }
             }
         }
@@ -2952,144 +1512,6 @@ private struct PatchAppDetailView: View {
         .opacity(0.35 + (0.65 * visualOpacity))
     }
 
-    private func cloudPatchRow(_ file: OnlineFileItem, entry: PatchEntry) -> some View {
-        let isDownloading = fetcher.downloadingIDs.contains(file.id)
-        let itemType = entry.patchType
-        let visualOpacity = functionSettings.opacity(for: itemType)
-        let formattedSize = entry.formattedSize
-
-        return HStack(spacing: 12) {
-            Image(systemName: "icloud.and.arrow.down")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(appearance.resolvedAppButtonColor)
-                .frame(width: 38, height: 38)
-                .background(
-                    appearance.resolvedAppButtonColor.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: appearance.appButtonStyle.cornerRadius(11), style: .continuous)
-                )
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(file.title)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-
-                HStack(spacing: 6) {
-                    Text(isDownloading ? "Đang tải xuống…" : "Chưa tải về")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isDownloading ? appearance.resolvedAppButtonColor : .white.opacity(0.42))
-
-                    if let formattedSize {
-                        Text("•")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.white.opacity(0.25))
-                        Text(formattedSize)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.42))
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                guard !isDownloading else { return }
-                Task {
-                    await downloadPatch(file: file)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if isDownloading {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.white)
-                            .scaleEffect(0.72)
-                    } else {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 13, weight: .bold))
-                    }
-                    Text(isDownloading ? "Đang tải…" : "Tải về")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    isDownloading
-                        ? Color.white.opacity(0.12)
-                        : appearance.resolvedAppButtonColor,
-                    in: Capsule()
-                )
-                .shadow(
-                    color: isDownloading ? .clear : appearance.resolvedAppButtonColor.opacity(0.35),
-                    radius: 6,
-                    y: 2
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isDownloading)
-        }
-        .padding(12)
-        .background {
-            RoundedRectangle(
-                cornerRadius: appearance.appButtonStyle.cornerRadius(16),
-                style: .continuous
-            )
-            .fill(
-                appearance.appButtonStyle == .futuristic
-                    ? LinearGradient(
-                        colors: [
-                            appearance.resolvedAppButtonColor.opacity(0.08),
-                            Color.black.opacity(max(0.12, appearance.cardFillOpacity * 0.72))
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    : LinearGradient(
-                        colors: [
-                            Color.black.opacity(max(0.10, appearance.cardFillOpacity * 0.70)),
-                            Color.black.opacity(max(0.10, appearance.cardFillOpacity * 0.70))
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-            )
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: appearance.appButtonStyle.cornerRadius(16), style: .continuous)
-                .stroke(Color.white.opacity(0.05), lineWidth: 0.5)
-        }
-        .shadow(
-            color: appearance.appButtonStyle == .futuristic
-                ? appearance.resolvedAppButtonColor.opacity(0.10 * visualOpacity)
-                : .clear,
-            radius: appearance.appButtonStyle == .futuristic ? 10 : 0,
-            y: appearance.appButtonStyle == .futuristic ? 3 : 0
-        )
-        .opacity(0.35 + (0.65 * visualOpacity))
-    }
-
-    private func downloadPatch(file: OnlineFileItem) async {
-        let ok = await fetcher.downloadSinglePatch(file: file, store: store)
-        if ok {
-            let generator = UINotificationFeedbackGenerator()
-            generator.notificationOccurred(.success)
-            FluxStatusNotificationCenter.shared.post(
-                title: "Đã tải patch",
-                detail: file.title,
-                isOn: true
-            )
-        } else {
-            let generator = UINotificationFeedbackGenerator()
-            generator.notificationOccurred(.error)
-            FluxStatusNotificationCenter.shared.post(
-                title: "Tải patch thất bại",
-                detail: file.title,
-                isOn: false
-            )
-        }
-    }
-
     private var openAppBar: some View {
         Button {
             guard let bundleID = activeGroup.primaryBundleID,
@@ -3128,17 +1550,9 @@ private struct PatchAppDetailView: View {
 
                 HStack {
                     Spacer()
-                    if !fetcher.downloadingIDs.isEmpty {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(appearance.resolvedAppButtonColor)
-                            .frame(width: 18, height: 18)
-                            .accessibilityLabel("Đang tải Patch")
-                    } else {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .bold))
-                            .opacity(0.65)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .opacity(0.65)
                 }
             }
             .foregroundStyle(.white)
@@ -3200,7 +1614,6 @@ private struct PatchAppDetailView: View {
         .buttonStyle(.plain)
         .contentShape(RoundedRectangle(cornerRadius: appearance.appButtonStyle.cornerRadius(18), style: .continuous))
         .accessibilityLabel("Mở ứng dụng")
-        .animation(.easeInOut(duration: 0.18), value: !fetcher.downloadingIDs.isEmpty)
     }
 
     private func count(for type: PatchType) -> Int {

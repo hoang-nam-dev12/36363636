@@ -62,6 +62,89 @@ enum PatchProjectLibrary {
         return root
     }
 
+    private static let seededBundledPackageIDsKey = "PatchProjects.seededBundledPackageIDs.v1"
+
+    /// Copies bundled `.3105` packages from the app bundle into the local
+    /// PatchProjects library once per package ID without overwriting existing
+    /// user-installed or edited packages.
+    static func seedBundledPackagesIfNeeded(
+        bundle: Bundle = .main,
+        fileManager: FileManager = .default,
+        userDefaults: UserDefaults = .standard
+    ) {
+        let bundledSubdirURLs = bundle.urls(
+            forResourcesWithExtension: "3105",
+            subdirectory: "BundledPatches"
+        ) ?? []
+        let bundledRootURLs = bundle.urls(
+            forResourcesWithExtension: "3105",
+            subdirectory: nil
+        ) ?? []
+        var seenPaths = Set<String>()
+        let bundledURLs = (bundledSubdirURLs + bundledRootURLs)
+            .filter { seenPaths.insert($0.standardizedFileURL.path).inserted }
+            .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+
+        guard !bundledURLs.isEmpty else { return }
+
+        var seededIDs = Set(
+            (userDefaults.stringArray(forKey: seededBundledPackageIDsKey) ?? [])
+                .map { $0.lowercased() }
+        )
+
+        guard let root = try? packageRootURL(fileManager: fileManager) else { return }
+        let existingURLs = (try? fileManager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        )) ?? []
+        var existingPackageIDs = Set<UUID>()
+        for existingURL in existingURLs where existingURL.pathExtension.lowercased() == "3105" {
+            if let data = try? readPackage(at: existingURL),
+               let summary = try? PatchPackageCodec.inspect(data) {
+                existingPackageIDs.insert(summary.packageID)
+            }
+        }
+
+        var didChange = false
+        for url in bundledURLs {
+            do {
+                let data = try readPackage(at: url)
+                let summary = try PatchPackageCodec.inspect(data)
+                let idKey = summary.packageID.uuidString.lowercased()
+
+                if seededIDs.contains(idKey) {
+                    continue
+                }
+                if existingPackageIDs.contains(summary.packageID) {
+                    seededIDs.insert(idKey)
+                    didChange = true
+                    continue
+                }
+                guard !summary.isPasswordProtected else { continue }
+
+                let decoded = try PatchPackageCodec.decode(data, password: nil)
+                try installImportedPackage(
+                    data: data,
+                    decoded: decoded,
+                    summary: summary,
+                    existingURL: nil,
+                    fileManager: fileManager
+                )
+                existingPackageIDs.insert(summary.packageID)
+                seededIDs.insert(idKey)
+                didChange = true
+            } catch {
+                log("patch: skipped bundled package \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+
+        if didChange {
+            userDefaults.set(Array(seededIDs).sorted(), forKey: seededBundledPackageIDsKey)
+            invalidateCache()
+        }
+    }
+
     static func load(fileManager: FileManager = .default) -> [PatchLibraryItem] {
         guard let root = try? packageRootURL(fileManager: fileManager),
               let urls = try? fileManager.contentsOfDirectory(

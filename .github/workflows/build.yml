@@ -33,7 +33,9 @@ jobs:
 
       - name: Build Archive
         run: |
-          xcodebuild clean archive \
+          mkdir -p build
+          set -o pipefail
+          if ! xcodebuild clean archive \
             -project ThreeOneOSFive.xcodeproj \
             -scheme 3105 \
             -configuration Release \
@@ -43,7 +45,12 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            OTHER_CFLAGS="-Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=return-type -Wno-implicit-function-declaration -Wno-incompatible-pointer-types -Wno-return-type -Wno-deprecated-declarations"
+            OTHER_CFLAGS="-Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=return-type -Wno-implicit-function-declaration -Wno-incompatible-pointer-types -Wno-return-type -Wno-deprecated-declarations" 2>&1 | tee build/xcodebuild.log; then
+            grep -E "error:|fatal error:|Undefined symbols|ld:" build/xcodebuild.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Package IPA
         run: |
